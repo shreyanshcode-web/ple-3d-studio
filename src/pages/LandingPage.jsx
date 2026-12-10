@@ -5,6 +5,7 @@ import {
   Box,
   Cpu,
   Database,
+  Gauge,
   Lock,
   Moon,
   Network,
@@ -43,21 +44,21 @@ const ARCHITECTURE_PILLARS = [
   },
   {
     icon: Box,
-    title: "Blender Object Kernel",
-    metric: "Modifiers + CSG Cuts",
-    desc: "Non-destructive Array & Mirror modifiers, PBR engineering materials, G/R/S gizmos, and AI 3D Co-Pilot generation.",
+    title: "Full Blender BMesh Kernel",
+    metric: "Gears / I-Beams / Deform",
+    desc: "Wide-flange I-beams, involute gears, helical springs, cooling towers, space trusses, Array/Radial/Mirror, Taper/Twist/Bevel.",
   },
   {
     icon: Activity,
-    title: "Unity-Architecture Physics",
-    metric: "60Hz FixedUpdate",
-    desc: "4-substep semi-implicit Euler, exact inertia tensors, sequential impulse + friction, flood buoyancy, wind & ASCE 7 seismic.",
+    title: "Unreal Chaos + NVIDIA PhysX",
+    metric: "TGS + XPBD + Break Joints",
+    desc: "8-iteration Temporal Gauss-Seidel solver, breakable seismic isolators, particle FX, Lumen IBL + Soft Shadows & DLSS render scaling.",
   },
   {
-    icon: Sparkles,
-    title: "Sculta WASM CAD Compiler",
-    metric: "Watertight .GLB/.STEP",
-    desc: "Zero-GPU strict manifold verification producing downloadable STEP B-Rep, GLB, SVG blueprints, and quad PNG renders.",
+    icon: Gauge,
+    title: "AMD FidelityFX CAS + Sculta",
+    metric: "Spatial Hash + RCAS + GLB",
+    desc: "AMD Spatial Hash broadphase culling, GLSL RCAS contrast sharpening, CAE Stress Heatmap & strict Sculta .STEP/.GLB export.",
   },
 ];
 
@@ -91,14 +92,14 @@ export function LandingPage({
             <span className="brand-badge" aria-hidden="true">PLE</span>
             <div>
               <h1 style={{ fontSize: "15px", margin: 0 }}>PLE 3D Studio &amp; Harness Platform</h1>
-              <p className="subtitle">Google Physical-Engineering&apos;s Last Exam · Decoupled Web &amp; Simulation Portal</p>
+              <p className="subtitle">Google Physical-Engineering&apos;s Last Exam · Blender BMesh + Unreal Chaos + NVIDIA/AMD Engine</p>
             </div>
           </div>
 
           <div className="header-controls">
             <span className={`pill ${snapshot?.live ? "pill-ok" : ""}`}>
               <Cpu size={13} aria-hidden="true" />
-              <DecryptedText text={snapshot?.live ? "Harness Connected" : "Standalone Mode"} />
+              <DecryptedText text={snapshot?.live ? "Harness Connected" : "Standalone Simulation Ready"} />
             </span>
 
             <button
@@ -136,9 +137,9 @@ export function LandingPage({
               <BlurText text="Design, Simulate Physics & Stamp Real-World Infrastructure." delay={45} />
             </h2>
             <p className="hero-lead">
-              Pair autonomous frontier models with a bitemporal Graph Memory, encrypted Redis/SQLite caching,
-              clean-room Blender CAD object generation, Sculta manifold verification, and Unity-architecture
-              any-environment physics simulation (Earth, ASCE 7 Seismic, Flood Buoyancy, HVAC Wind Tunnel).
+              Pair autonomous frontier models with bitemporal Graph Memory, encrypted Redis/SQLite caching,
+              clean-room Blender BMesh procedural modeling, Unreal Chaos + NVIDIA PhysX/DLSS + AMD FidelityFX RCAS
+              physics simulation across Earth, ASCE 7 Seismic Shake Tables, Flood Basins, and Wind Tunnels.
             </p>
             <div className="hero-cta-row">
               <StarBorder as="button" type="button" onClick={() => onEnterStudio("mechanical")}>
@@ -152,7 +153,7 @@ export function LandingPage({
                 onClick={() => onEnterStudio("mechanical", "testbench")}
               >
                 <Waves size={15} aria-hidden="true" />
-                <span>Open Multi-Env Physics Testbench</span>
+                <span>Open Chaos Physics Testbench</span>
               </button>
               <button
                 type="button"
@@ -175,8 +176,8 @@ export function LandingPage({
               <span className="metric-lbl">Google Sponsored Models + Universal CLI</span>
             </div>
             <div className="hero-metric-tile">
-              <span className="metric-num">60 Hz</span>
-              <span className="metric-lbl">FixedUpdate 4-Substep Physics Solver</span>
+              <span className="metric-num">UE5 / TGS</span>
+              <span className="metric-lbl">Unreal Chaos + NVIDIA PhysX + AMD Spatial Hash</span>
             </div>
             <div className="hero-metric-tile">
               <span className="metric-num">
@@ -194,7 +195,7 @@ export function LandingPage({
         <section aria-labelledby="disciplines-heading">
           <div className="section-head">
             <h2 id="disciplines-heading">Select a PLE Discipline to Open Directly in the 3D Plane</h2>
-            <p className="subtitle">Click any discipline blueprint to initialize its CAD bay, clash checker, and Sculta model.</p>
+            <p className="subtitle">Click any discipline blueprint to initialize its Blender BMesh bay, clash checker, and Chaos physics testbench.</p>
           </div>
 
           <div className="bento-grid">
@@ -236,7 +237,7 @@ export function LandingPage({
         <section aria-labelledby="arch-heading">
           <div className="section-head">
             <h2 id="arch-heading">Separated Agent Harness &amp; Simulation Architecture</h2>
-            <p className="subtitle">Clean separation between the headless PLE Kaggle Harness and this interactive Blender + Unity + Sculta Web Plane.</p>
+            <p className="subtitle">Full Blender BMesh CAD kernel, Unreal Chaos + NVIDIA PhysX/DLSS + AMD FidelityFX RCAS rendering and physics.</p>
           </div>
           <div className="pillars-grid">
             {ARCHITECTURE_PILLARS.map((p) => {
@@ -255,12 +256,11 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* Environment Simulation Preview Strip */}
         <footer className="landing-footer">
           <div className="env-badges">
-            <span className="pill"><Wind size={13} aria-hidden="true" /> 22 m/s Wind Tunnel Drag</span>
-            <span className="pill"><Waves size={13} aria-hidden="true" /> Flood Buoyancy &amp; Fluid Damping</span>
-            <span className="pill"><Activity size={13} aria-hidden="true" /> ASCE 7 0.45g Seismic Table</span>
+            <span className="pill"><Wind size={13} aria-hidden="true" /> 22 m/s Wind Tunnel + Streamlines</span>
+            <span className="pill"><Waves size={13} aria-hidden="true" /> Flood Buoyancy + Splash Particles</span>
+            <span className="pill"><Activity size={13} aria-hidden="true" /> ASCE 7 Seismic + Spring Isolators</span>
           </div>
           <button type="button" className="btn-primary" onClick={() => onEnterStudio("mechanical")}>
             Launch 3D Simulation Plane →

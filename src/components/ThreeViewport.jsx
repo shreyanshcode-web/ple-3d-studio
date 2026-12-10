@@ -3,9 +3,17 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+
 import { GraphMemoryScene } from "../sim3d/GraphMemoryScene.js";
-import { MATERIAL_PRESETS } from "../sim3d/BlenderKernel.js";
-import { UnityPhysicsWorld } from "../sim3d/UnityPhysicsWorld.js";
+import { MATERIAL_PRESETS, buildBlenderBufferGeometry } from "../sim3d/BlenderKernel.js";
+import { SOLVER_PROFILES, UnrealChaosWorld } from "../sim3d/UnrealChaosEngine.js";
+import { AMDRCASShader, stressKpaToColorHex } from "../sim3d/RenderPipelineFX.js";
 
 const DISCIPLINE_HEX = {
   structural: "#64748b",
@@ -34,7 +42,14 @@ function clearThreeGroup(group) {
 
 export function ThreeViewport({
   viewMode, // "blender" | "sculta_glb" | "graph"
+  shadingMode = "rendered", // "rendered" | "material" | "solid" | "wireframe" | "stress"
+  solverProfile = "unreal_chaos",
+  dlssScale = 1.0,
+  amdCasSharpness = 0.45,
+  showForceVectors = true,
+  snapGrid = false,
   objects,
+  joints = [],
   clashReport,
   graphData,
   scultaGlbUrl,
@@ -44,7 +59,7 @@ export function ThreeViewport({
   sliceY,
   paused,
   theme,
-  // Unity Physics & Environment controls
+  // Physics & Environment controls
   physicsPlaying,
   physicsStepTrigger,
   physicsResetTrigger,
@@ -57,19 +72,27 @@ export function ThreeViewport({
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
 
-  const physicsWorldRef = useRef(new UnityPhysicsWorld(envConfig));
+  const physicsWorldRef = useRef(new UnrealChaosWorld(envConfig, solverProfile));
 
   const stateRef = useRef({
     renderer: null,
+    composer: null,
+    bloomPass: null,
+    casPass: null,
     scene: null,
     camera: null,
     orbit: null,
     gizmo: null,
     grid: null,
+    groundPlane: null,
     blenderGroup: null,
     glbGroup: null,
     graphGroup: null,
     envGroup: null,
+    fxGroup: null,
+    particlePoints: null,
+    jointLines: [],
+    forceArrows: [],
     graphSim: null,
     meshById: new Map(),
     pickables: [],
@@ -78,6 +101,11 @@ export function ThreeViewport({
     needsRender: true,
     paused: false,
     physicsPlaying: false,
+    shadingMode,
+    solverProfile,
+    dlssScale,
+    amdCasSharpness,
+    showForceVectors,
     envConfig,
     onSelectObject,
     onTransformObject,
@@ -86,6 +114,11 @@ export function ThreeViewport({
 
   stateRef.current.paused = paused;
   stateRef.current.physicsPlaying = physicsPlaying;
+  stateRef.current.shadingMode = shadingMode;
+  stateRef.current.solverProfile = solverProfile;
+  stateRef.current.dlssScale = dlssScale;
+  stateRef.current.amdCasSharpness = amdCasSharpness;
+  stateRef.current.showForceVectors = showForceVectors;
   stateRef.current.envConfig = envConfig;
   stateRef.current.onSelectObject = onSelectObject;
   stateRef.current.onTransformObject = onTransformObject;
@@ -96,14 +129,27 @@ export function ThreeViewport({
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "default" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5) * (stateRef.current.dlssScale || 1.0));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(theme === "light" ? 0xf8fafc : 0x0b101b);
+    scene.background = new THREE.Color(theme === "light" ? 0xf1f5f9 : 0x070b14);
+    scene.fog = new THREE.FogExp2(theme === "light" ? 0xf1f5f9 : 0x070b14, 0.012);
+
+    // Procedural Unreal Lumen Studio PMREM Environment Map
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+    scene.environment = envTex;
+    scene.environmentIntensity = 0.65;
+    roomEnv.dispose();
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 250);
-    camera.position.set(14.0, 8.2, 12.2);
+    camera.position.set(14.5, 8.6, 12.6);
 
     const orbit = new OrbitControls(camera, canvas);
     orbit.target.set(5.5, 2.0, 3.0);
@@ -113,15 +159,35 @@ export function ThreeViewport({
     gizmo.setSize(0.85);
     scene.add(gizmo.getHelper());
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-    dirLight.position.set(14, 22, 12);
-    scene.add(dirLight);
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    fillLight.position.set(-10, 6, -8);
-    scene.add(fillLight);
+    // Studio 3-Point Key + Rim + Hemisphere Lighting with Cascaded-style Soft Shadow
+    scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x334155, 0.55));
+    const sunLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    sunLight.position.set(16, 24, 14);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 65;
+    sunLight.shadow.camera.left = -18;
+    sunLight.shadow.camera.right = 18;
+    sunLight.shadow.camera.top = 18;
+    sunLight.shadow.camera.bottom = -18;
+    sunLight.shadow.bias = -0.0005;
+    scene.add(sunLight);
 
-    const grid = new THREE.GridHelper(24, 24, 0x334155, 0x1e293b);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.5);
+    rimLight.position.set(-12, 8, -10);
+    scene.add(rimLight);
+
+    // Shadow-receiving Studio Floor Plane + Architectural Metric Grid
+    const groundGeo = new THREE.PlaneGeometry(60, 60);
+    const groundMat = new THREE.ShadowMaterial({ opacity: 0.22 });
+    const groundPlane = new THREE.Mesh(groundGeo, groundMat);
+    groundPlane.rotation.x = -Math.PI / 2;
+    groundPlane.position.set(5.5, -0.002, 3.0);
+    groundPlane.receiveShadow = true;
+    scene.add(groundPlane);
+
+    const grid = new THREE.GridHelper(28, 28, 0x475569, 0x1e293b);
     grid.position.set(5.5, 0, 3.0);
     scene.add(grid);
 
@@ -129,25 +195,62 @@ export function ThreeViewport({
     const glbGroup = new THREE.Group();
     const graphGroup = new THREE.Group();
     const envGroup = new THREE.Group();
+    const fxGroup = new THREE.Group();
     scene.add(blenderGroup);
     scene.add(glbGroup);
     scene.add(graphGroup);
     scene.add(envGroup);
+    scene.add(fxGroup);
+
+    // GPU Particle Buffer for Chaos Impact Sparks / Water Splash / Wind Streamlines
+    const maxPts = 360;
+    const pGeo = new THREE.BufferGeometry();
+    const pPos = new Float32Array(maxPts * 3);
+    const pCol = new Float32Array(maxPts * 3);
+    pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+    pGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+    pGeo.setDrawRange(0, 0);
+    const pMat = new THREE.PointsMaterial({
+      size: 0.16,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    const particlePoints = new THREE.Points(pGeo, pMat);
+    fxGroup.add(particlePoints);
+
+    // Post-Processing Composer (Bloom + AMD FidelityFX RCAS + ACES Output)
+    const composer = new EffectComposer(renderer);
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(800, 600), 0.16, 0.35, 0.92);
+    const casPass = new ShaderPass(AMDRCASShader);
+    const outputPass = new OutputPass();
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(casPass);
+    composer.addPass(outputPass);
 
     const graphSim = new GraphMemoryScene(graphGroup);
 
     stateRef.current = {
       ...stateRef.current,
       renderer,
+      composer,
+      bloomPass,
+      casPass,
       scene,
       camera,
       orbit,
       gizmo,
       grid,
+      groundPlane,
       blenderGroup,
       glbGroup,
       graphGroup,
       envGroup,
+      fxGroup,
+      particlePoints,
       graphSim,
     };
 
@@ -195,7 +298,13 @@ export function ThreeViewport({
       const rect = container.getBoundingClientRect();
       const w = Math.max(300, rect.width);
       const h = Math.max(320, rect.height);
+      const dpr = Math.min(window.devicePixelRatio, 1.5) * (stateRef.current.dlssScale || 1.0);
+      renderer.setPixelRatio(dpr);
       renderer.setSize(w, h, false);
+      composer.setPixelRatio(dpr);
+      composer.setSize(w, h);
+      bloomPass.setSize(w, h);
+      casPass.uniforms.uTexelSize.value.set(1 / (w * dpr), 1 / (h * dpr));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       requestDraw();
@@ -226,21 +335,71 @@ export function ThreeViewport({
     };
     canvas.addEventListener("pointerdown", onPointerDown);
 
-    let rafId;
-    let lastRender = 0;
-    let lastMetricsPush = 0;
-    let prevNow = performance.now();
-
-    const syncMeshesFromPhysics = () => {
+    const syncVisualsFromPhysics = () => {
       const world = physicsWorldRef.current;
       const st = stateRef.current;
+
       for (const b of world.bodies) {
         const mesh = st.meshById.get(b.id);
         if (mesh) {
           mesh.position.set(b.pos[0], b.pos[1], b.pos[2]);
           mesh.rotation.set(b.rot[0], b.rot[1], b.rot[2]);
+          if (st.shadingMode === "stress" && mesh.material) {
+            mesh.material.color.setHex(stressKpaToColorHex(b.stressKpa));
+          }
         }
       }
+
+      // Sync Particles GPU Buffer
+      const pts = world.particles;
+      const count = Math.min(maxPts, pts.length);
+      const posAttr = st.particlePoints.geometry.attributes.position;
+      const colAttr = st.particlePoints.geometry.attributes.color;
+      for (let i = 0; i < count; i++) {
+        const pt = pts[i];
+        posAttr.setXYZ(i, pt.x, pt.y, pt.z);
+        if (pt.kind === "splash") colAttr.setXYZ(i, 0.22, 0.78, 0.98);
+        else if (pt.kind === "wind") colAttr.setXYZ(i, 0.75, 0.92, 1.0);
+        else colAttr.setXYZ(i, 1.0, 0.55, 0.12);
+      }
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      st.particlePoints.geometry.setDrawRange(0, count);
+
+      // Update Chaos Joint Connector Lines & Force Arrows cleanly
+      for (const line of st.jointLines) {
+        const jnt = world.joints.find((j) => j.id === line.userData.jointId);
+        const bodyA = world.bodyMap.get(line.userData.bodyA);
+        const bodyB = world.bodyMap.get(line.userData.bodyB);
+        if (!jnt || jnt.broken || !bodyA || !bodyB) {
+          line.visible = false;
+        } else {
+          line.visible = true;
+          const attr = line.geometry.attributes.position;
+          attr.setXYZ(0, bodyA.pos[0], bodyA.pos[1], bodyA.pos[2]);
+          attr.setXYZ(1, bodyB.pos[0], bodyB.pos[1], bodyB.pos[2]);
+          attr.needsUpdate = true;
+          line.material.color.setHex(jnt.currentForceKn > 180 ? 0xf59e0b : 0x10b981);
+        }
+      }
+
+      for (const arrowObj of st.forceArrows) {
+        const b = world.bodyMap.get(arrowObj.userData.bodyId);
+        if (!b || !st.showForceVectors || b.isStatic) {
+          arrowObj.visible = false;
+        } else {
+          const mag = Math.hypot(b.netForce[0], b.netForce[1], b.netForce[2]);
+          if (mag < 10) {
+            arrowObj.visible = false;
+          } else {
+            arrowObj.visible = true;
+            arrowObj.position.set(b.pos[0], b.pos[1], b.pos[2]);
+            arrowObj.setDirection(new THREE.Vector3(b.netForce[0] / mag, b.netForce[1] / mag, b.netForce[2] / mag));
+            arrowObj.setLength(Math.min(2.8, Math.max(0.5, Math.log10(mag) * 0.45)), 0.28, 0.14);
+          }
+        }
+      }
+
       const seisG = Number(st.envConfig?.seismicG ?? 0);
       if (st.grid && seisG > 0 && st.physicsPlaying) {
         const hz = Number(st.envConfig?.seismicHz ?? 2.2);
@@ -251,8 +410,16 @@ export function ThreeViewport({
       }
     };
 
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+
+    let rafId;
+    let lastRender = 0;
+    let lastMetricsPush = 0;
+    let prevNow = performance.now();
+
     const animate = (now = 0) => {
       rafId = requestAnimationFrame(animate);
+      if (document.hidden) return;
       const dtSec = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
       prevNow = now;
       orbit.update();
@@ -260,11 +427,12 @@ export function ThreeViewport({
       const st = stateRef.current;
       if (st.physicsPlaying && st.blenderGroup.visible) {
         physicsWorldRef.current.setEnvironment(st.envConfig);
+        physicsWorldRef.current.setSolverProfile(st.solverProfile);
         const stepped = physicsWorldRef.current.stepFrame(dtSec);
         if (stepped) {
-          syncMeshesFromPhysics();
+          syncVisualsFromPhysics();
           st.needsRender = true;
-          if (now - lastMetricsPush >= 90 && st.onPhysicsMetrics) {
+          if (now - lastMetricsPush >= 85 && st.onPhysicsMetrics) {
             lastMetricsPush = now;
             st.onPhysicsMetrics({ ...physicsWorldRef.current.metrics });
           }
@@ -273,6 +441,7 @@ export function ThreeViewport({
 
       const hasAnim =
         !st.paused &&
+        !reducedMotion &&
         ((st.blenderGroup.visible && st.clashMarkers.length > 0) || st.graphGroup.visible);
       if (hasAnim && now - lastRender >= 45) {
         const t = st.clock.getElapsedTime();
@@ -285,7 +454,14 @@ export function ThreeViewport({
       if (st.needsRender) {
         lastRender = now;
         st.needsRender = false;
-        renderer.render(scene, camera);
+        if (st.shadingMode === "rendered" && st.composer) {
+          const prof = SOLVER_PROFILES[st.solverProfile] || SOLVER_PROFILES.unreal_chaos;
+          st.bloomPass.strength = prof.bloomStrength ?? 0.16;
+          st.casPass.uniforms.uSharpness.value = Number(st.amdCasSharpness ?? prof.amdCasSharpness ?? 0.4);
+          st.composer.render();
+        } else {
+          renderer.render(scene, camera);
+        }
       }
     };
     animate(performance.now());
@@ -297,33 +473,63 @@ export function ThreeViewport({
       clearThreeGroup(blenderGroup);
       clearThreeGroup(glbGroup);
       clearThreeGroup(envGroup);
+      clearThreeGroup(fxGroup);
       graphSim.clear();
       gizmo.dispose();
       orbit.dispose();
+      composer.dispose();
+      envTex.dispose();
+      pmrem.dispose();
       renderer.dispose();
     };
   }, []);
+
+  // Live NVIDIA DLSS Resolution Scale & AMD RCAS sync
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st.renderer || !st.composer || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const w = Math.max(300, rect.width);
+    const h = Math.max(320, rect.height);
+    const dpr = Math.min(window.devicePixelRatio, 1.5) * Math.max(0.5, Number(dlssScale || 1.0));
+    st.renderer.setPixelRatio(dpr);
+    st.composer.setPixelRatio(dpr);
+    st.casPass.uniforms.uTexelSize.value.set(1 / (w * dpr), 1 / (h * dpr));
+    st.casPass.uniforms.uSharpness.value = Number(amdCasSharpness ?? 0.4);
+    st.needsRender = true;
+  }, [dlssScale, amdCasSharpness, solverProfile, shadingMode]);
 
   // Camera reset
   useEffect(() => {
     if (!cameraResetTrigger) return;
     const st = stateRef.current;
     if (!st.camera || !st.orbit) return;
-    st.camera.position.set(14.0, 8.2, 12.2);
+    st.camera.position.set(14.5, 8.6, 12.6);
     st.orbit.target.set(5.5, 2.0, 3.0);
     st.orbit.update();
     st.needsRender = true;
   }, [cameraResetTrigger]);
 
+  // Blender Transform snapping
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st.gizmo) return;
+    st.gizmo.setTranslationSnap(snapGrid ? 0.25 : null);
+    st.gizmo.setRotationSnap(snapGrid ? THREE.MathUtils.degToRad(15) : null);
+  }, [snapGrid]);
+
   // Theme sync
   useEffect(() => {
     const st = stateRef.current;
     if (!st.scene) return;
-    st.scene.background = new THREE.Color(theme === "light" ? 0xf8fafc : 0x0b101b);
+    const col = new THREE.Color(theme === "light" ? 0xf1f5f9 : 0x070b14);
+    st.scene.background = col;
+    if (st.scene.fog) st.scene.fog.color = col;
+    st.scene.environmentIntensity = theme === "light" ? 0.72 : 0.95;
     st.needsRender = true;
   }, [theme]);
 
-  // Environment overlays (Hydrostatic Flood Basin Water Plane & Wind Tunnel Arrows)
+  // Environment overlays (Hydrostatic Flood Basin Water Volume & Wind Streamline Arrows)
   useEffect(() => {
     const st = stateRef.current;
     if (!st.envGroup) return;
@@ -332,20 +538,21 @@ export function ThreeViewport({
 
     const waterY = Number(envConfig?.waterLevel ?? -100);
     if (waterY > -5) {
-      const waterGeo = new THREE.BoxGeometry(24, Math.max(0.1, waterY), 16);
-      const waterMat = new THREE.MeshStandardMaterial({
+      const waterGeo = new THREE.BoxGeometry(26, Math.max(0.1, waterY), 18);
+      const waterMat = new THREE.MeshPhysicalMaterial({
         color: 0x0284c7,
         transparent: true,
-        opacity: 0.24,
-        roughness: 0.12,
+        opacity: 0.26,
+        roughness: 0.08,
         metalness: 0.1,
+        clearcoat: 0.9,
       });
       const waterMesh = new THREE.Mesh(waterGeo, waterMat);
       waterMesh.position.set(5.5, waterY * 0.5, 3.0);
       st.envGroup.add(waterMesh);
 
       const surface = new THREE.Mesh(
-        new THREE.PlaneGeometry(24, 16),
+        new THREE.PlaneGeometry(26, 18),
         new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
       );
       surface.rotation.x = -Math.PI / 2;
@@ -368,13 +575,21 @@ export function ThreeViewport({
     st.needsRender = true;
   }, [envConfig]);
 
-  // Blender Interactive Scene & Physics RigidBody Initialization
+  // Blender BMesh Scene Rebuild + Chaos Physics World Initialization
   useEffect(() => {
     const st = stateRef.current;
-    if (!st.blenderGroup) return;
+    if (!st.blenderGroup || !st.fxGroup) return;
 
     st.gizmo.detach();
     clearThreeGroup(st.blenderGroup);
+    // Preserve particlePoints while clearing old joint lines & force arrows
+    for (const old of [...st.jointLines, ...st.forceArrows]) {
+      st.fxGroup.remove(old);
+      if (old.geometry) old.geometry.dispose();
+      if (old.material) old.material.dispose();
+    }
+    st.jointLines = [];
+    st.forceArrows = [];
     st.meshById = new Map();
     st.pickables = [];
     st.clashMarkers = [];
@@ -391,41 +606,30 @@ export function ThreeViewport({
       const cy = minY + sy * 0.5;
       const cz = (minZ + maxZ) * 0.5;
 
-      let geo;
-      if (el.shape === "sphere") {
-        geo = new THREE.SphereGeometry(Math.max(sx, sy, sz) * 0.5, 22, 22);
-      } else if (el.shape === "cone") {
-        geo = new THREE.ConeGeometry(Math.max(sx, sz) * 0.5, sy, 24);
-      } else if (el.shape === "torus") {
-        const major = Math.max(0.14, Math.max(sx, sz) * 0.36);
-        const tube = Math.max(0.04, Math.min(sx, sy, sz) * 0.18);
-        geo = new THREE.TorusGeometry(major, tube, 14, 28);
-        geo.rotateX(Math.PI / 2);
-      } else if (el.shape === "cylinder" || el.category === "sprinkler") {
-        geo = new THREE.CylinderGeometry(Math.max(sx, sz) * 0.5, Math.max(sx, sz) * 0.5, sy, 20);
-      } else if (el.shape === "pipe" || el.category === "chw_pipe") {
-        const radius = Math.max(0.04, Math.min(sy, sz) * 0.5);
-        geo = new THREE.CylinderGeometry(radius, radius, sx, 16);
-        geo.rotateZ(Math.PI / 2);
-      } else {
-        geo = new THREE.BoxGeometry(sx, sy, sz);
-      }
+      const geo = buildBlenderBufferGeometry(el, sx, sy, sz);
 
       const isCut = el.op === "cut";
       const isSelected = el.id === selectedId || el.sourceId === selectedId;
-      const matPreset = MATERIAL_PRESETS[el.material_type] || {};
+      const matPreset = MATERIAL_PRESETS[el.material_type] || MATERIAL_PRESETS.steel;
       const baseColor = el.color || matPreset.color || (el.category === "chw_pipe" ? "#22c55e" : DISCIPLINE_HEX[el.discipline] || "#94a3b8");
 
-      const mat = new THREE.MeshStandardMaterial({
-        color: isCut ? "#f59e0b" : baseColor,
-        metalness: isCut ? 0.1 : matPreset.metalness ?? 0.35,
-        roughness: matPreset.roughness ?? 0.42,
-        transparent: xray || isCut,
-        opacity: isCut ? 0.48 : xray ? 0.35 : 0.94,
-        wireframe: xray || isCut,
+      const isWire = xray || isCut || shadingMode === "wireframe";
+      const isClay = shadingMode === "solid";
+
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: isCut ? "#f59e0b" : isClay ? "#cbd5e1" : baseColor,
+        metalness: isCut || isClay ? 0.08 : matPreset.metalness ?? 0.45,
+        roughness: isClay ? 0.65 : matPreset.roughness ?? 0.35,
+        clearcoat: isCut || isClay ? 0 : matPreset.clearcoat ?? 0.25,
+        clearcoatRoughness: 0.2,
+        transparent: isWire || (matPreset.transmission > 0.1),
+        opacity: isCut ? 0.48 : isWire ? 0.32 : matPreset.transmission ? 0.65 : 1.0,
+        wireframe: isWire,
       });
 
       const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = !isCut && !isWire;
+      mesh.receiveShadow = !isCut;
       mesh.position.set(cx, cy, cz);
       if (Array.isArray(el.rotation)) {
         mesh.rotation.set(el.rotation[0] || 0, el.rotation[1] || 0, el.rotation[2] || 0);
@@ -438,18 +642,38 @@ export function ThreeViewport({
         payload: el,
       };
 
-      const edges = new THREE.EdgesGeometry(geo);
-      const lineMat = new THREE.LineBasicMaterial({
-        color: isSelected ? 0x00d4ff : isCut ? 0xf59e0b : 0x1e293b,
-        transparent: true,
-        opacity: isSelected ? 1.0 : 0.65,
-      });
-      const wire = new THREE.LineSegments(edges, lineMat);
-      mesh.add(wire);
+      if (shadingMode !== "wireframe") {
+        const edges = new THREE.EdgesGeometry(geo, 22);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: isSelected ? 0x00d4ff : isCut ? 0xf59e0b : 0x0f172a,
+          transparent: true,
+          opacity: isSelected ? 1.0 : 0.42,
+        });
+        const wire = new THREE.LineSegments(edges, lineMat);
+        mesh.add(wire);
+      }
 
       st.blenderGroup.add(mesh);
       st.meshById.set(el.id, mesh);
       st.pickables.push(mesh);
+
+      if (!el.is_static && !isCut) {
+        const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, -1, 0), new THREE.Vector3(cx, cy, cz), 1.0, 0xf43f5e, 0.26, 0.14);
+        arrow.visible = false;
+        arrow.userData = { bodyId: el.id };
+        st.fxGroup.add(arrow);
+        st.forceArrows.push(arrow);
+      }
+    }
+
+    // Add visual line representations for Unreal Chaos Joints (Spring Isolators, Welds)
+    for (const jnt of joints || []) {
+      const lGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)]);
+      const lMat = new THREE.LineBasicMaterial({ color: 0x10b981, linewidth: 2 });
+      const line = new THREE.Line(lGeo, lMat);
+      line.userData = { jointId: jnt.id, bodyA: jnt.bodyA, bodyB: jnt.bodyB };
+      st.fxGroup.add(line);
+      st.jointLines.push(line);
     }
 
     for (const clash of clashReport?.hard_clashes || []) {
@@ -459,9 +683,9 @@ export function ThreeViewport({
         new THREE.MeshStandardMaterial({
           color: 0xef4444,
           emissive: 0xdc2626,
-          emissiveIntensity: 0.9,
+          emissiveIntensity: 1.4,
           transparent: true,
-          opacity: 0.82,
+          opacity: 0.85,
         })
       );
       marker.position.set(cx, cy, cz);
@@ -471,19 +695,21 @@ export function ThreeViewport({
       st.clashMarkers.push(marker);
     }
 
-    physicsWorldRef.current.loadFromObjects(objects);
+    physicsWorldRef.current.setSolverProfile(solverProfile);
+    physicsWorldRef.current.loadFromObjects(objects, joints);
     if (st.onPhysicsMetrics) {
       st.onPhysicsMetrics({ ...physicsWorldRef.current.metrics });
     }
     st.needsRender = true;
-  }, [objects, clashReport, selectedId, xray, sliceY, physicsResetTrigger]);
+  }, [objects, joints, clashReport, selectedId, xray, sliceY, shadingMode, solverProfile, physicsResetTrigger]);
 
-  // Single-step fixed physics trigger
+  // Single-step FixedUpdate trigger
   useEffect(() => {
     if (!physicsStepTrigger) return;
     const st = stateRef.current;
     const world = physicsWorldRef.current;
     world.setEnvironment(st.envConfig);
+    world.setSolverProfile(st.solverProfile);
     world.fixedUpdate();
     for (const b of world.bodies) {
       const mesh = st.meshById.get(b.id);
@@ -498,7 +724,7 @@ export function ThreeViewport({
     st.needsRender = true;
   }, [physicsStepTrigger]);
 
-  // Attach Blender TransformControls Gizmo to selected mesh when physics is paused
+  // Attach Blender TransformControls Gizmo when physics is paused
   useEffect(() => {
     const st = stateRef.current;
     if (!st.gizmo) return;
@@ -546,6 +772,7 @@ export function ThreeViewport({
     st.blenderGroup.visible = viewMode === "blender";
     st.glbGroup.visible = viewMode === "sculta_glb";
     st.graphGroup.visible = viewMode === "graph";
+    if (st.fxGroup) st.fxGroup.visible = viewMode === "blender";
     if (viewMode !== "blender") {
       st.gizmo.detach();
       st.gizmo.enabled = false;
@@ -559,7 +786,8 @@ export function ThreeViewport({
       <canvas
         ref={canvasRef}
         id="three-canvas"
-        aria-label="Interactive Blender CAD and Unity Physics 3D Simulation Viewport"
+        role="img"
+        aria-label="Interactive Blender BMesh, Sculta CAD, Unreal Chaos and NVIDIA/AMD 3D Simulation Viewport"
       />
     </div>
   );
