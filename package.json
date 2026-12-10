@@ -1,0 +1,22 @@
+{
+  "name": "ple-3d-studio",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Blender-style 3D CAD, Sculta compiler, and Unity-architecture Physics Simulation Plane for the Google PLE Agent Harness",
+  "scripts": {
+    "dev": "vite --port 3000 --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --port 3000 --host 0.0.0.0"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.0"
+  }
+}
