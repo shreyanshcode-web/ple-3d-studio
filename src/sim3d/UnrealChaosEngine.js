@@ -171,17 +171,20 @@ function computeMassAndShape(el) {
     const r = Math.max(sx, sy, sz) * 0.5;
     vol = (4 / 3) * Math.PI * r * r * r;
     cannonShape = new CANNON.Sphere(r);
+  } else if (shapeType === "pipe") {
+    const alongX = sx >= sz;
+    const len = alongX ? sx : sz;
+    const r = Math.max(0.035, Math.min(sy, alongX ? sz : sx) * 0.5);
+    vol = Math.PI * r * r * len;
+    cannonShape = new CANNON.Cylinder(r, r, len, 12);
+    shapeOffsetQuat = new CANNON.Quaternion();
+    if (alongX) shapeOffsetQuat.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), Math.PI / 2);
+    else shapeOffsetQuat.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 2);
   } else if (shapeType === "cylinder" || shapeType === "cone" || shapeType === "gear" || shapeType === "spring") {
     const r = Math.max(sx, sz) * 0.5;
     const rTop = shapeType === "cone" ? Math.max(0.03, r * 0.15) : r;
     vol = shapeType === "cone" ? (1 / 3) * Math.PI * r * r * sy : Math.PI * r * r * sy;
     cannonShape = new CANNON.Cylinder(rTop, r, sy, 14);
-  } else if (shapeType === "pipe") {
-    const r = Math.max(0.04, Math.min(sy, sz) * 0.5);
-    vol = Math.PI * r * r * sx;
-    cannonShape = new CANNON.Cylinder(r, r, sx, 12);
-    shapeOffsetQuat = new CANNON.Quaternion();
-    shapeOffsetQuat.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), Math.PI / 2);
   } else {
     vol = sx * sy * sz;
     cannonShape = new CANNON.Box(new CANNON.Vec3(sx * 0.5, sy * 0.5, sz * 0.5));

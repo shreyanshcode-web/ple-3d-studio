@@ -759,12 +759,15 @@ export function buildBlenderBufferGeometry(el, sx, sy, sz) {
     const tube = Math.max(0.04, Math.min(sx, sy, sz) * 0.18);
     geo = new THREE.TorusGeometry(major, tube, 16, 32);
     geo.rotateX(Math.PI / 2);
+  } else if (shape === "pipe" || el.category === "chw_pipe") {
+    const alongX = sx >= sz;
+    const len = alongX ? sx : sz;
+    const radius = Math.max(0.035, Math.min(sy, alongX ? sz : sx) * 0.5);
+    geo = new THREE.CylinderGeometry(radius, radius, len, 20, hasDeform ? 8 : 1);
+    if (alongX) geo.rotateZ(Math.PI / 2);
+    else geo.rotateX(Math.PI / 2);
   } else if (shape === "cylinder" || el.category === "sprinkler") {
     geo = new THREE.CylinderGeometry(Math.max(sx, sz) * 0.5, Math.max(sx, sz) * 0.5, sy, 24, hasDeform ? 8 : 1);
-  } else if (shape === "pipe" || el.category === "chw_pipe") {
-    const radius = Math.max(0.04, Math.min(sy, sz) * 0.5);
-    geo = new THREE.CylinderGeometry(radius, radius, sx, 20, hasDeform ? 8 : 1);
-    geo.rotateZ(Math.PI / 2);
   } else {
     geo = buildBeveledBoxGeometry(sx, sy, sz, Number(mods.bevel || 0), segs);
   }

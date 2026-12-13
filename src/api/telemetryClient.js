@@ -302,6 +302,8 @@ export class TelemetryClient {
   async _getJson(path) {
     const resp = await fetch(`${this.baseUrl}${path}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const ct = resp.headers.get("content-type") || "";
+    if (!ct.includes("application/json")) throw new Error("Non-JSON response");
     return resp.json();
   }
 
@@ -312,6 +314,8 @@ export class TelemetryClient {
       body: JSON.stringify(body),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const ct = resp.headers.get("content-type") || "";
+    if (!ct.includes("application/json")) throw new Error("Non-JSON response");
     return resp.json();
   }
 

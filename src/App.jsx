@@ -23,7 +23,7 @@ export default function App() {
   const [route, setRoute] = useState(parseRoute);
   const [snapshot, setSnapshot] = useState(null);
   const [paused, setPaused] = useState(false);
-  const [theme, setTheme] = useState("light");
+  const [theme, setTheme] = useState("dark");
 
   const syncTelemetry = useCallback(async () => {
     const snap = await client.fetchSnapshot();
