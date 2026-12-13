@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Copy,
   Cylinder,
+  Database,
   Download,
   Gauge,
   KeyRound,
@@ -190,11 +191,18 @@ export function SimulationPlane({
   const [agentUsage, setAgentUsage] = useState(null);
   const [agentLog, setAgentLog] = useState([]);
 
-  // Graph Memory Search
+  // Graph + Vector DB + Redis API Cache State
   const [queryText, setQueryText] = useState("");
+  const [memoryModelFilter, setMemoryModelFilter] = useState("");
   const [queryOutput, setQueryOutput] = useState(
-    "Query InsightForge MCP graph memory to inspect active & superseded engineering parameters."
+    "Query InsightForge MCP graph & Vector DB memory to inspect per-model parameters."
   );
+  const [vectorSearchHits, setVectorSearchHits] = useState([]);
+  const [apiCacheStats, setApiCacheStats] = useState(() => client.getApiCacheSnapshot());
+  const [lastCacheMeta, setLastCacheMeta] = useState(null);
+  const [modelMemoryStats, setModelMemoryStats] = useState(() => client.getModelMemorySnapshot());
+  const [vectorRecallHits, setVectorRecallHits] = useState([]);
+  const [lastAgentRequest, setLastAgentRequest] = useState(null);
 
   useEffect(() => {
     client.fetchScultaTemplates().then((tplRes) => {
@@ -203,6 +211,12 @@ export function SimulationPlane({
     });
     client.checkGeminiStatus().then((status) => {
       if (status?.server_key_configured) setServerGeminiConfigured(true);
+      if (status?.redis_api_cache) setApiCacheStats(status.redis_api_cache);
+      if (status?.models_memory) setModelMemoryStats(status.models_memory);
+    });
+    client.fetchModelMemoryStats().then((mem) => {
+      if (mem?.redis_api_cache) setApiCacheStats(mem.redis_api_cache);
+      if (mem?.vector_db) setModelMemoryStats(mem.vector_db);
     });
   }, [client]);
 
@@ -530,7 +544,7 @@ export function SimulationPlane({
               air_density: Number(customEnv.airDensity),
             }
           : null;
-      const res = await client.runAutonomousGeminiAgent({
+      const reqArgs = {
         prompt,
         discipline,
         mode: useMode,
@@ -540,7 +554,9 @@ export function SimulationPlane({
         envOverrides: overrides,
         model: geminiModel,
         apiKey: geminiApiKey,
-      });
+      };
+      setLastAgentRequest(reqArgs);
+      const res = await client.runAutonomousGeminiAgent(reqArgs);
       if (Array.isArray(res.objects)) {
         const next = res.objects.map(normalizeBlenderObject);
         setUndoStack((u) => [...u.slice(-29), baseObjects]);
@@ -556,6 +572,12 @@ export function SimulationPlane({
       if (res.physics_report) setServerPhysicsReport(res.physics_report);
       if (Array.isArray(res.trace)) setAgentTrace(res.trace);
       if (res.usage) setAgentUsage(res.usage);
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      else setApiCacheStats(client.getApiCacheSnapshot());
+      if (res.models_memory) setModelMemoryStats(res.models_memory);
+      else setModelMemoryStats(client.getModelMemorySnapshot());
+      setVectorRecallHits(Array.isArray(res.vector_recall) ? res.vector_recall : []);
       if (res.environment && res.environment !== envKey && envKey !== "custom") {
         handleSelectEnvPreset(res.environment);
       }
@@ -593,11 +615,36 @@ export function SimulationPlane({
     }
   };
 
+  const handleReplayCachedRequest = async () => {
+    if (!lastAgentRequest || agentBusy) return;
+    setAgentBusy(true);
+    try {
+      const res = await client.runAutonomousGeminiAgent(lastAgentRequest);
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      else setApiCacheStats(client.getApiCacheSnapshot());
+      if (res.models_memory) setModelMemoryStats(res.models_memory);
+      if (res.agent_message) {
+        const tag = res._cache?.hit ? "[REDIS/API CACHE HIT]" : "[COMPUTED]";
+        setAgentBanner(`${tag} ${res.agent_message}`);
+      }
+    } catch (err) {
+      setScultaError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const handleGraphSearch = async (e) => {
     e.preventDefault();
     if (!snapshot) return;
     const q = queryText.trim() || "chilled_water_flow";
-    const res = await client.queryGraph(q, snapshot.graph);
+    const res = await client.queryGraph(q, snapshot.graph, memoryModelFilter || null);
+    if (res._cache) setLastCacheMeta(res._cache);
+    if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+    else setApiCacheStats(client.getApiCacheSnapshot());
+    if (res.models_memory) setModelMemoryStats(res.models_memory);
+    setVectorSearchHits(Array.isArray(res.vector_results) ? res.vector_results : []);
     setQueryOutput(JSON.stringify(res, null, 2));
   };
 
@@ -1049,7 +1096,8 @@ export function SimulationPlane({
             <span><strong>Particles:</strong> {physicsMetrics.particleCount}</span>
             <span><strong>Joints:</strong> {physicsMetrics.activeJoints}/{physicsMetrics.brokenJoints} brk</span>
             <span style={{ marginLeft: "auto" }}>
-              <strong>Cache:</strong> L1 {cacheStats.l1_hits || 0}/L2 {cacheStats.l2_hits || 0} · <strong>{auditStats.valid ? "Merkle OK" : "ERR"}</strong>
+              <strong>API Cache:</strong> {apiCacheStats.last_status || "READY"} ({apiCacheStats.api_hits || 0}H/{apiCacheStats.api_misses || 0}M) ·{" "}
+              <strong>L1/L2:</strong> {cacheStats.l1_hits || 0}/{cacheStats.l2_hits || 0} · <strong>{auditStats.valid ? "Merkle OK" : "ERR"}</strong>
             </span>
           </footer>
         </section>
@@ -1164,6 +1212,51 @@ export function SimulationPlane({
                     </form>
                   )}
                 </div>
+
+                <div className="detail-card">
+                  <h4>Redis API Cache &amp; Vector Memory Bridge</h4>
+                  <div className="cache-status-row">
+                    <span className={`pill-mini ${lastCacheMeta?.hit ? "ok" : "info"}`}>
+                      X-PLE-Cache: {lastCacheMeta ? (lastCacheMeta.hit ? "HIT" : "MISS") : apiCacheStats.last_status || "READY"}
+                    </span>
+                    <span className="cache-meta-text">
+                      {lastCacheMeta?.backend || apiCacheStats.backend || "memory-lru"} ({lastCacheMeta?.layer || apiCacheStats.last_layer || "redis_l1"}) ·{" "}
+                      <strong>{apiCacheStats.api_hits || 0}</strong> hits / <strong>{apiCacheStats.api_misses || 0}</strong> misses
+                    </span>
+                  </div>
+                  <p style={{ margin: "4px 0 6px", fontSize: 11, color: "var(--text-muted)" }}>
+                    Vectors Indexed ({geminiModel}): <strong>{modelMemoryStats?.models?.[geminiModel]?.total_vectors ?? 0}</strong> · Total All Models:{" "}
+                    <strong>{modelMemoryStats?.total_vectors ?? 0}</strong>
+                  </p>
+                  {lastAgentRequest && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: "4px 8px", fontSize: 11 }}
+                      onClick={handleReplayCachedRequest}
+                      disabled={agentBusy}
+                    >
+                      Replay Last Request (Verify Cache HIT)
+                    </button>
+                  )}
+                </div>
+
+                {vectorRecallHits.length > 0 && (
+                  <div className="detail-card">
+                    <h4>Vector DB Pre-Solve Recall ({vectorRecallHits.length})</h4>
+                    <ul className="trace-list">
+                      {vectorRecallHits.map((hit, idx) => (
+                        <li key={idx} className="trace-step ok">
+                          <div className="trace-step-head">
+                            <strong>{hit.model_api}</strong>
+                            <span className="pill-mini ok">cos={hit.score}</span>
+                          </div>
+                          <div className="trace-summary">{String(hit.text || "").slice(0, 140)}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {agentUsage && (agentUsage.input_tokens > 0 || agentUsage.output_tokens > 0) && (
                   <div className="detail-card">
@@ -1764,17 +1857,89 @@ export function SimulationPlane({
 
             {inspectorTab === "memory" && (
               <div className="tab-content" role="tabpanel">
-                <form className="search-bar" onSubmit={handleGraphSearch}>
+                <div className="detail-card">
+                  <h4>
+                    <Database size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                    Redis API Cache Middleware
+                  </h4>
+                  <div className="cache-status-row">
+                    <span className={`pill-mini ${lastCacheMeta?.hit ? "ok" : "info"}`}>
+                      {lastCacheMeta ? (lastCacheMeta.hit ? "HIT" : "MISS") : apiCacheStats.last_status || "READY"}
+                    </span>
+                    <span className="cache-meta-text">
+                      Backend: <strong>{apiCacheStats.backend || "memory-lru"}</strong> · Layer: <strong>{lastCacheMeta?.layer || apiCacheStats.last_layer || "redis_l1"}</strong>
+                    </span>
+                  </div>
+                  <p style={{ margin: "4px 0 0", fontSize: 11.5 }}>
+                    API Hits: <strong>{apiCacheStats.api_hits || 0}</strong> · Misses: <strong>{apiCacheStats.api_misses || 0}</strong> · Hit Rate:{" "}
+                    <strong>{Math.round((apiCacheStats.hit_rate || 0) * 100)}%</strong>
+                  </p>
+                </div>
+
+                <div className="detail-card">
+                  <h4>Per-Model Graph &amp; Vector DB Storage ({modelMemoryStats?.total_vectors || 0} vectors)</h4>
+                  {Object.keys(modelMemoryStats?.models || {}).length === 0 ? (
+                    <p style={{ margin: 0, fontSize: 11.5, color: "var(--text-muted)" }}>
+                      Run any AI Agent mission or Vector query to index per-model geometry, physics metrics, and Graph HARNESSED_BY_MODEL edges.
+                    </p>
+                  ) : (
+                    <div className="model-memory-grid">
+                      {Object.entries(modelMemoryStats.models).map(([mId, mInfo]) => (
+                        <div key={mId} className="model-memory-card">
+                          <div className="trace-step-head">
+                            <strong>{mId}</strong>
+                            <span className="pill-mini ok">{mInfo.total_vectors || 0} vecs</span>
+                          </div>
+                          <span className="agent-log-meta">
+                            Edges: {mInfo.graph_edges || 0} · {Object.entries(mInfo.disciplines || {}).map(([d, c]) => `${d}:${c}`).join(", ") || "general"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <form className="search-bar" onSubmit={handleGraphSearch} style={{ flexWrap: "wrap" }}>
+                  <select
+                    aria-label="Filter Memory by Model"
+                    value={memoryModelFilter}
+                    onChange={(e) => setMemoryModelFilter(e.target.value)}
+                    className="agent-mode-select"
+                  >
+                    <option value="">All Models</option>
+                    {GEMINI_AGENT_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     type="text"
                     value={queryText}
                     onChange={(e) => setQueryText(e.target.value)}
-                    placeholder="Query Graph Memory (e.g. duct clearance, ASHRAE, 145 GPM)"
+                    placeholder="Semantic Vector + Graph query (e.g. flood pump, ASHRAE)"
                   />
                   <button type="submit">
                     <Search size={14} /> Query
                   </button>
                 </form>
+
+                {vectorSearchHits.length > 0 && (
+                  <div className="detail-card">
+                    <h4>Vector DB Cosine Matches ({vectorSearchHits.length})</h4>
+                    <ul className="trace-list">
+                      {vectorSearchHits.map((hit, idx) => (
+                        <li key={idx} className="trace-step ok">
+                          <div className="trace-step-head">
+                            <strong>{hit.model_api}</strong>
+                            <span className="pill-mini ok">cos={hit.score}</span>
+                          </div>
+                          <div className="trace-summary">{hit.text}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {selectedMeta && (
                   <div className="detail-card">

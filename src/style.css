@@ -1463,6 +1463,36 @@ textarea:focus-visible,
   color: #fbbf24;
 }
 
+.pill-mini.info {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+}
+
+.cache-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cache-meta-text {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.model-memory-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.model-memory-card {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
 .trace-thought {
   font-size: 11px;
   color: var(--text-muted);

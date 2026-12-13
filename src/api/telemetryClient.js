@@ -7,6 +7,7 @@
 import { MATERIAL_PRESETS, normalizeBlenderObject } from "../sim3d/BlenderKernel.js";
 import { PHYSICS_ENVIRONMENTS, UnrealChaosWorld } from "../sim3d/UnrealChaosEngine.js";
 import { runGeminiAutonomousAgent } from "../sim3d/geminiAgentEngine.js";
+import { sharedModelMemoryStore } from "../sim3d/modelMemoryStore.js";
 import { objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
 
 export const FALLBACK_SCENE = {
@@ -298,6 +299,58 @@ export class TelemetryClient {
   constructor(baseUrl = "") {
     this.baseUrl = baseUrl;
     this.liveConnected = false;
+    this.clientLru = new Map();
+    this.apiCacheStats = {
+      redis_active: false,
+      backend: "memory-lru",
+      api_hits: 0,
+      api_misses: 0,
+      hit_rate: 0,
+      last_status: "READY",
+      last_layer: "redis_l1",
+      last_model: "gemini-4-hydrogen",
+      per_model: {},
+    };
+  }
+
+  _recordCacheEvent(meta, serverStats = null) {
+    if (serverStats && typeof serverStats === "object") {
+      this.apiCacheStats = {
+        ...this.apiCacheStats,
+        ...serverStats,
+        last_status: meta?.hit ? "HIT" : meta?.layer ? "MISS" : this.apiCacheStats.last_status,
+        last_layer: meta?.layer || this.apiCacheStats.last_layer,
+        last_model: meta?.model_api || this.apiCacheStats.last_model,
+      };
+      return;
+    }
+    if (!meta) return;
+    const hit = Boolean(meta.hit);
+    const model = String(meta.model_api || "global");
+    if (hit) this.apiCacheStats.api_hits += 1;
+    else this.apiCacheStats.api_misses += 1;
+    const total = this.apiCacheStats.api_hits + this.apiCacheStats.api_misses;
+    this.apiCacheStats.hit_rate = Number((total > 0 ? this.apiCacheStats.api_hits / total : 0).toFixed(4));
+    this.apiCacheStats.backend = meta.backend || this.apiCacheStats.backend;
+    this.apiCacheStats.redis_active = meta.backend === "redis" || meta.backend === "upstash-redis";
+    this.apiCacheStats.last_status = hit ? "HIT" : "MISS";
+    this.apiCacheStats.last_layer = meta.layer || (hit ? "redis_l1" : "compute");
+    this.apiCacheStats.last_model = model;
+    const bucket = this.apiCacheStats.per_model[model] || { hits: 0, misses: 0 };
+    if (hit) bucket.hits += 1;
+    else bucket.misses += 1;
+    this.apiCacheStats.per_model[model] = bucket;
+  }
+
+  getApiCacheSnapshot() {
+    return {
+      ...this.apiCacheStats,
+      per_model: { ...this.apiCacheStats.per_model },
+    };
+  }
+
+  getModelMemorySnapshot() {
+    return sharedModelMemoryStore.modelStatistics();
   }
 
   async _getJson(path) {
@@ -308,16 +361,29 @@ export class TelemetryClient {
     return resp.json();
   }
 
-  async _postJson(path, body) {
+  async _postJson(path, body, extraHeaders = {}) {
     const resp = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...extraHeaders },
       body: JSON.stringify(body),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const ct = resp.headers.get("content-type") || "";
     if (!ct.includes("application/json")) throw new Error("Non-JSON response");
-    return resp.json();
+    const data = await resp.json();
+    const hdrStatus = resp.headers.get("x-ple-cache");
+    const meta = data?._cache || (hdrStatus
+      ? {
+          hit: hdrStatus === "HIT",
+          layer: resp.headers.get("x-ple-cache-layer") || "redis_l1",
+          backend: resp.headers.get("x-ple-cache-backend") || "memory-lru",
+          model_api: resp.headers.get("x-ple-model") || body?.model || body?.model_api || "global",
+        }
+      : null);
+    if (meta || data?.redis_api_cache) {
+      this._recordCacheEvent(meta, data?.redis_api_cache || null);
+    }
+    return data && typeof data === "object" && meta && !data._cache ? { ...data, _cache: meta } : data;
   }
 
   async fetchSnapshot() {
@@ -367,30 +433,115 @@ export class TelemetryClient {
     }
   }
 
-  async queryGraph(query, currentGraph) {
+  async queryGraph(query, currentGraph, modelApi = null) {
+    const cleanQ = String(query || "").trim();
+    const cleanModel = modelApi ? String(modelApi).trim() : "";
+
+    // 1. Try Python harness MCP bridge (Graph + Encrypted Vector DB + Redis API cache)
     try {
       const rpc = await this._postJson("/api/mcp", {
         jsonrpc: "2.0",
         id: Date.now(),
         method: "tools/call",
-        params: { name: "graph_insight_forge", arguments: { query } },
+        params: {
+          name: "graph_insight_forge",
+          arguments: { query: cleanQ, ...(cleanModel ? { model_api: cleanModel } : {}) },
+        },
       });
-      return rpc.result?.structuredContent || rpc;
-    } catch {
-      const q = query.toLowerCase();
-      const active = currentGraph.edges
-        .filter((e) => e.active && e.fact.toLowerCase().includes(q))
-        .map((e) => e.fact);
-      const superseded = currentGraph.edges
-        .filter((e) => !e.active)
-        .map((e) => `[SUPERSEDED] ${e.fact}`);
+      const graphContent = rpc.result?.structuredContent || rpc;
+      let vectorRes = null;
+      try {
+        vectorRes = await this._postJson("/api/vector/search", {
+          query: cleanQ,
+          model_api: cleanModel || null,
+          top_k: 6,
+        });
+      } catch {}
       return {
-        mode: "offline_demo_insight_forge",
-        query,
-        semantic_facts: active.length ? active : currentGraph.edges.filter((e) => e.active).map((e) => e.fact),
-        superseded_warnings: superseded,
+        ...graphContent,
+        ...(vectorRes ? { vector_results: vectorRes.results, _cache: vectorRes._cache || rpc._cache } : {}),
+        redis_api_cache: this.getApiCacheSnapshot(),
       };
+    } catch {}
+
+    // 2. Try Vercel serverless Vector + Graph endpoint cached via Redis middleware
+    try {
+      const vecResp = await this._postJson("/api/gemini-agent?action=vector_search", {
+        action: "vector_search",
+        query: cleanQ,
+        model_api: cleanModel || null,
+        top_k: 6,
+      });
+      const qLower = cleanQ.toLowerCase();
+      const active = (currentGraph?.edges || [])
+        .filter((e) => e.active && e.fact.toLowerCase().includes(qLower))
+        .map((e) => e.fact);
+      return {
+        mode: "vercel_redis_vector_graph",
+        query: cleanQ,
+        model_api: cleanModel || "all",
+        _cache: vecResp._cache,
+        semantic_facts: active.length ? active : (currentGraph?.edges || []).filter((e) => e.active).map((e) => e.fact),
+        vector_results: vecResp.results || [],
+        model_graph_edges: vecResp.graph_edges || [],
+        models_memory: vecResp.models_memory || this.getModelMemorySnapshot(),
+        redis_api_cache: vecResp.redis_api_cache || this.getApiCacheSnapshot(),
+      };
+    } catch {}
+
+    // 3. Offline browser LRU + sharedModelMemoryStore fallback (also tracks HIT/MISS cleanly)
+    const lruKey = `vec:${cleanModel}:${cleanQ}`;
+    if (this.clientLru.has(lruKey)) {
+      const meta = { hit: true, layer: "browser_lru", backend: "client-fallback", model_api: cleanModel || "all" };
+      this._recordCacheEvent(meta);
+      return { ...this.clientLru.get(lruKey), _cache: meta, redis_api_cache: this.getApiCacheSnapshot() };
     }
+
+    const qLower = cleanQ.toLowerCase();
+    const active = (currentGraph?.edges || [])
+      .filter((e) => e.active && e.fact.toLowerCase().includes(qLower))
+      .map((e) => e.fact);
+    const superseded = (currentGraph?.edges || [])
+      .filter((e) => !e.active)
+      .map((e) => `[SUPERSEDED] ${e.fact}`);
+    const vecSearch = sharedModelMemoryStore.search({ query: cleanQ, modelApi: cleanModel || null, topK: 6 });
+
+    const meta = { hit: false, layer: "compute", backend: "client-fallback", model_api: cleanModel || "all" };
+    this._recordCacheEvent(meta);
+    const result = {
+      mode: "browser_vector_graph_memory",
+      query: cleanQ,
+      model_api: cleanModel || "all",
+      _cache: meta,
+      semantic_facts: active.length ? active : (currentGraph?.edges || []).filter((e) => e.active).map((e) => e.fact),
+      superseded_warnings: superseded,
+      vector_results: vecSearch.results,
+      model_graph_edges: vecSearch.graph_edges,
+      models_memory: sharedModelMemoryStore.modelStatistics(),
+      redis_api_cache: this.getApiCacheSnapshot(),
+    };
+    this.clientLru.set(lruKey, result);
+    return result;
+  }
+
+  async fetchModelMemoryStats() {
+    try {
+      const py = await this._getJson("/api/models/memory");
+      if (py?.redis_api_cache) this._recordCacheEvent(null, py.redis_api_cache);
+      return py;
+    } catch {}
+    try {
+      const v = await this._getJson("/api/gemini-agent");
+      if (v?.redis_api_cache) this._recordCacheEvent(null, v.redis_api_cache);
+      if (v?.models_memory) {
+        return { ok: true, vector_db: v.models_memory, redis_api_cache: v.redis_api_cache || this.getApiCacheSnapshot() };
+      }
+    } catch {}
+    return {
+      ok: true,
+      vector_db: sharedModelMemoryStore.modelStatistics(),
+      redis_api_cache: this.getApiCacheSnapshot(),
+    };
   }
 
   async checkClashes(elements, sceneId = "sandbox-scene") {
@@ -452,6 +603,7 @@ export class TelemetryClient {
     model = "gemini-4-hydrogen",
     apiKey = "",
     maxTurns = 7,
+    bypassCache = false,
   }) {
     const payload = {
       prompt,
@@ -463,28 +615,60 @@ export class TelemetryClient {
       env_overrides: envOverrides,
       model,
       max_turns: maxTurns,
+      bypass_cache: bypassCache,
       session_id: "studio-gemini-agent",
     };
 
     try {
-      const headers = { "Content-Type": "application/json" };
+      const headers = {};
       if (apiKey && apiKey.trim()) {
         headers["X-Gemini-Api-Key"] = apiKey.trim();
       }
-      const resp = await fetch(`${this.baseUrl}/api/gemini-agent`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-      });
-      const ct = resp.headers.get("content-type") || "";
-      if (resp.ok && ct.includes("application/json")) {
-        return await resp.json();
+      const data = await this._postJson("/api/gemini-agent", payload, headers);
+      if (data?.ok !== false) {
+        sharedModelMemoryStore.ingestRun({
+          modelApi: model,
+          prompt,
+          summary: data.agent_message || "",
+          discipline,
+          environment: data.environment || environment,
+          addedObjects: data.added_objects || [],
+          physicsReport: data.physics_report || null,
+          clashReport: data.clash_report || null,
+          sourceRef: data._cache?.hit ? "redis-cached-api" : "live-api",
+        });
+        return {
+          ...data,
+          models_memory: data.models_memory || sharedModelMemoryStore.modelStatistics(),
+          redis_api_cache: data.redis_api_cache || this.getApiCacheSnapshot(),
+        };
       }
     } catch {
-      // Fall through to in-browser closed-loop engine / Python CAD fallback
+      // Fall through to in-browser closed-loop engine + LRU cache
     }
 
-    return runGeminiAutonomousAgent({
+    const objSig = (objects || []).map((o) => `${o.id}:${o.min_xyz?.join(",")}:${o.max_xyz?.join(",")}`).join("|");
+    const lruKey = `agent:${model}:${discipline}:${mode}:${environment}:${solverProfile}:${prompt}:${objSig}`;
+    if (!bypassCache && this.clientLru.has(lruKey)) {
+      const cached = this.clientLru.get(lruKey);
+      const meta = { hit: true, layer: "browser_lru", backend: "client-fallback", model_api: model };
+      this._recordCacheEvent(meta);
+      return {
+        ...cached,
+        _cache: meta,
+        redis_api_cache: this.getApiCacheSnapshot(),
+        models_memory: sharedModelMemoryStore.modelStatistics(),
+      };
+    }
+
+    const vectorRecall = sharedModelMemoryStore.search({
+      query: prompt,
+      modelApi: model,
+      discipline,
+      topK: 4,
+    });
+
+    const ans = await runGeminiAutonomousAgent({
       prompt,
       discipline,
       mode,
@@ -496,6 +680,30 @@ export class TelemetryClient {
       apiKey,
       maxTurns,
     });
+
+    sharedModelMemoryStore.ingestRun({
+      modelApi: model,
+      prompt,
+      summary: ans.agent_message || "",
+      discipline,
+      environment: ans.environment || environment,
+      addedObjects: ans.added_objects || [],
+      physicsReport: ans.physics_report || null,
+      clashReport: ans.clash_report || null,
+      sourceRef: ans.used_llm ? "browser-gemini-direct" : "closed-loop-fallback",
+    });
+
+    const meta = { hit: false, layer: "compute", backend: "client-fallback", model_api: model };
+    this._recordCacheEvent(meta);
+    const enriched = {
+      ...ans,
+      vector_recall: vectorRecall.results,
+      _cache: meta,
+      redis_api_cache: this.getApiCacheSnapshot(),
+      models_memory: sharedModelMemoryStore.modelStatistics(),
+    };
+    this.clientLru.set(lruKey, enriched);
+    return enriched;
   }
 
   async runCadAgent({ prompt, discipline = "mechanical", mode = "append", objects = [] }) {
