@@ -6,6 +6,11 @@
 
 import { MATERIAL_PRESETS, normalizeBlenderObject } from "../sim3d/BlenderKernel.js";
 import { PHYSICS_ENVIRONMENTS, UnrealChaosWorld } from "../sim3d/UnrealChaosEngine.js";
+import {
+  KAGGLE_RL_CHECKPOINT_META,
+  parseCadFileClient,
+  runGrpoOptimizationJS,
+} from "../sim3d/cadUnderstanding.js";
 import { runGeminiAutonomousAgent } from "../sim3d/geminiAgentEngine.js";
 import { sharedModelMemoryStore } from "../sim3d/modelMemoryStore.js";
 import { objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
@@ -776,5 +781,97 @@ export class TelemetryClient {
         offline_fallback: true,
       };
     }
+  }
+
+  async analyzeCadDocument({ filename, text = "", arrayBuffer = null, contentB64 = "", environment = "earth", modelApi = "gemini-4-hydrogen" }) {
+    try {
+      const data = await this._postJson("/api/cad/understand", {
+        filename,
+        content: text,
+        ...(contentB64 ? { content_b64: contentB64 } : {}),
+        environment,
+        model_api: modelApi,
+      });
+      if (data?.ok) return data;
+    } catch {}
+
+    if (text) {
+      try {
+        const v = await this._postJson("/api/gemini-agent?action=cad_understand", {
+          action: "cad_understand",
+          filename,
+          content: text,
+          environment,
+          model_api: modelApi,
+        });
+        if (v?.ok) return v;
+      } catch {}
+    }
+
+    const parsed = parseCadFileClient({ filename, text, arrayBuffer });
+    const rlRec = runGrpoOptimizationJS(parsed.bim_elements || [], { environment, prompt: filename });
+    sharedModelMemoryStore.ingestRun({
+      modelApi,
+      prompt: `CAD Upload: ${filename} (${parsed.format})`,
+      summary: `Parsed ${parsed.bim_elements?.length || 0} BIM elements`,
+      discipline: parsed.bim_elements?.[0]?.discipline || "structural",
+      environment,
+      addedObjects: parsed.bim_elements || [],
+      sourceRef: filename,
+    });
+    const meta = { hit: false, layer: "compute", backend: "client-fallback", model_api: modelApi };
+    this._recordCacheEvent(meta);
+    return {
+      ok: true,
+      parsed,
+      bim_elements: parsed.bim_elements || [],
+      rl_recommendation: rlRec,
+      _cache: meta,
+      redis_api_cache: this.getApiCacheSnapshot(),
+      models_memory: sharedModelMemoryStore.modelStatistics(),
+    };
+  }
+
+  async runRlGrpoOptimize({ elements = [], environment = "earth", prompt = "", modelApi = "gemini-4-hydrogen" }) {
+    try {
+      const py = await this._postJson("/api/rl/recommend", {
+        elements,
+        environment,
+        prompt,
+        model_api: modelApi,
+        apply: true,
+      });
+      if (py?.ok) return py;
+    } catch {}
+
+    try {
+      const v = await this._postJson("/api/gemini-agent?action=rl_optimize", {
+        action: "rl_optimize",
+        elements,
+        environment,
+        prompt,
+        model_api: modelApi,
+      });
+      if (v?.ok) return v;
+    } catch {}
+
+    const lruKey = `rl:${modelApi}:${environment}:${elements.length}:${elements.map((e) => `${e.id}:${e.min_xyz?.join(",")}`).join("|")}`;
+    if (this.clientLru.has(lruKey)) {
+      const meta = { hit: true, layer: "browser_lru", backend: "client-fallback", model_api: modelApi };
+      this._recordCacheEvent(meta);
+      return { ...this.clientLru.get(lruKey), _cache: meta, redis_api_cache: this.getApiCacheSnapshot() };
+    }
+
+    const res = runGrpoOptimizationJS(elements, { environment, prompt });
+    const meta = { hit: false, layer: "compute", backend: "client-fallback", model_api: modelApi };
+    this._recordCacheEvent(meta);
+    const out = {
+      ...res,
+      policy_info: KAGGLE_RL_CHECKPOINT_META,
+      _cache: meta,
+      redis_api_cache: this.getApiCacheSnapshot(),
+    };
+    this.clientLru.set(lruKey, out);
+    return out;
   }
 }

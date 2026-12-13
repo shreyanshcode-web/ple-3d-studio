@@ -5,6 +5,12 @@
  */
 
 import { ALLOWED_GEMINI_MODELS, runGeminiAutonomousAgent } from "../src/sim3d/geminiAgentEngine.js";
+import {
+  KAGGLE_RL_CHECKPOINT_META,
+  computeCadRlRewardJS,
+  parseCadFileClient,
+  runGrpoOptimizationJS,
+} from "../src/sim3d/cadUnderstanding.js";
 import { sharedModelMemoryStore } from "../src/sim3d/modelMemoryStore.js";
 import { sharedRedisApiCache } from "./_redisCache.js";
 
@@ -103,6 +109,70 @@ export async function POST(request) {
       });
     }
 
+    // Route 2B: Multi-format CAD parsing & GRPO RL recommendation cached in Redis
+    if (action === "cad_understand") {
+      const filename = String(body?.filename || "model.ifc");
+      const content = String(body?.content || "");
+      const envName = String(body?.environment || "earth");
+      const { value, meta } = await sharedRedisApiCache.executeCached({
+        route: "cad_understand",
+        modelApi: model,
+        payload: { filename, head: content.slice(0, 400), len: content.length, environment: envName },
+        ttlSec: 1800,
+        bypassCache,
+        computeFn: async () => {
+          const parsed = parseCadFileClient({ filename, text: content });
+          const rlOpt = runGrpoOptimizationJS(parsed.bim_elements || [], {
+            environment: envName,
+            prompt: String(body?.prompt || filename),
+          });
+          sharedModelMemoryStore.ingestRun({
+            modelApi: model,
+            prompt: `CAD Upload: ${filename} (${parsed.format})`,
+            summary: `Parsed ${parsed.bim_elements?.length || 0} BIM elements, best RL action=${rlOpt.recommended_action}`,
+            discipline: parsed.bim_elements?.[0]?.discipline || "structural",
+            environment: envName,
+            addedObjects: parsed.bim_elements || [],
+            sourceRef: filename,
+          });
+          return { ok: true, parsed, bim_elements: parsed.bim_elements || [], rl_recommendation: rlOpt };
+        },
+      });
+      return jsonWithHeaders(
+        {
+          ...value,
+          _cache: meta,
+          redis_api_cache: sharedRedisApiCache.statsSnapshot(),
+          models_memory: sharedModelMemoryStore.modelStatistics(),
+        },
+        { extraHeaders: cacheHeadersFromMeta(meta, model) }
+      );
+    }
+
+    // Route 2C: GRPO Reinforcement Learning CAD optimization
+    if (action === "rl_optimize") {
+      const elements = Array.isArray(body?.elements) ? body.elements : [];
+      const envName = String(body?.environment || "earth");
+      const promptText = String(body?.prompt || "");
+      const { value, meta } = await sharedRedisApiCache.executeCached({
+        route: "rl_optimize",
+        modelApi: model,
+        payload: { elements, environment: envName, prompt: promptText },
+        ttlSec: 1800,
+        bypassCache,
+        computeFn: async () => runGrpoOptimizationJS(elements, { environment: envName, prompt: promptText }),
+      });
+      return jsonWithHeaders(
+        {
+          ...value,
+          _cache: meta,
+          redis_api_cache: sharedRedisApiCache.statsSnapshot(),
+          models_memory: sharedModelMemoryStore.modelStatistics(),
+        },
+        { extraHeaders: cacheHeadersFromMeta(meta, model) }
+      );
+    }
+
     // Route 3: Autonomous Gemini 3D Engineering Agent (default POST) wrapped in Redis API Cache
     const prompt = String(body?.prompt || "").trim();
     if (!prompt) {
@@ -169,8 +239,15 @@ export async function POST(request) {
           sourceRef: ans.used_llm ? "gemini-interactions-api" : (ans.model || "closed-loop-solver"),
         });
 
+        const rlReward = computeCadRlRewardJS(ans.objects || [], {
+          environment: ans.environment || environment,
+          scultaCode: ans.sculta_code || "",
+        });
+
         return {
           ...ans,
+          rl_reward: rlReward,
+          rl_policy: KAGGLE_RL_CHECKPOINT_META,
           vector_recall: vectorRecall.results,
           vector_indexed: vectorRecord,
         };
@@ -204,5 +281,6 @@ export async function GET() {
     default_model: "gemini-4-hydrogen",
     redis_api_cache: sharedRedisApiCache.statsSnapshot(),
     models_memory: sharedModelMemoryStore.modelStatistics(),
+    rl_policy: KAGGLE_RL_CHECKPOINT_META,
   });
 }
