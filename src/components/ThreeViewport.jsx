@@ -54,7 +54,7 @@ export function ThreeViewport({
   graphData,
   scultaGlbUrl,
   selectedId,
-  transformMode, // "select" | "translate" | "rotate" | "scale"
+  transformMode, // "select" | "translate" | "rotate" | "scale" | "impulse"
   xray,
   sliceY,
   paused,
@@ -63,6 +63,7 @@ export function ThreeViewport({
   physicsPlaying,
   physicsStepTrigger,
   physicsResetTrigger,
+  physicsActionSignal, // { type: "poke", id, impulse, nonce }
   cameraResetTrigger,
   envConfig,
   onSelectObject,
@@ -114,6 +115,7 @@ export function ThreeViewport({
 
   stateRef.current.paused = paused;
   stateRef.current.physicsPlaying = physicsPlaying;
+  stateRef.current.transformMode = transformMode;
   stateRef.current.shadingMode = shadingMode;
   stateRef.current.solverProfile = solverProfile;
   stateRef.current.dlssScale = dlssScale;
@@ -329,8 +331,30 @@ export function ThreeViewport({
         : [];
       if (!targets.length) return;
       const hits = raycaster.intersectObjects(targets, false);
-      if (hits.length > 0 && stateRef.current.onSelectObject) {
-        stateRef.current.onSelectObject(hits[0].object.userData);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        if (
+          stateRef.current.transformMode === "impulse" &&
+          blenderGroup.visible &&
+          hit.object.userData?.kind === "blender_object"
+        ) {
+          const targetId = hit.object.userData.id;
+          const body = physicsWorldRef.current.bodyMap.get(targetId);
+          if (body && !body.isStatic) {
+            const camDir = new THREE.Vector3();
+            camera.getWorldDirection(camDir);
+            const impMag = Math.max(80, body.mass * 6.5);
+            physicsWorldRef.current.applyImpulseAtPoint(
+              targetId,
+              [camDir.x * impMag, Math.max(15, camDir.y * impMag + body.mass * 2.2), camDir.z * impMag],
+              hit.point
+            );
+            stateRef.current.needsRender = true;
+          }
+        }
+        if (stateRef.current.onSelectObject) {
+          stateRef.current.onSelectObject(hit.object.userData);
+        }
       }
     };
     canvas.addEventListener("pointerdown", onPointerDown);
@@ -343,7 +367,11 @@ export function ThreeViewport({
         const mesh = st.meshById.get(b.id);
         if (mesh) {
           mesh.position.set(b.pos[0], b.pos[1], b.pos[2]);
-          mesh.rotation.set(b.rot[0], b.rot[1], b.rot[2]);
+          if (b.quat) {
+            mesh.quaternion.set(b.quat[0], b.quat[1], b.quat[2], b.quat[3]);
+          } else {
+            mesh.rotation.set(b.rot[0], b.rot[1], b.rot[2]);
+          }
           if (st.shadingMode === "stress" && mesh.material) {
             mesh.material.color.setHex(stressKpaToColorHex(b.stressKpa));
           }
@@ -703,6 +731,27 @@ export function ThreeViewport({
     st.needsRender = true;
   }, [objects, joints, clashReport, selectedId, xray, sliceY, shadingMode, solverProfile, physicsResetTrigger]);
 
+  // External Physics Action Signals (e.g. Impulse Kick button or Wake)
+  useEffect(() => {
+    if (!physicsActionSignal) return;
+    const world = physicsWorldRef.current;
+    if (physicsActionSignal.type === "poke" && physicsActionSignal.id) {
+      const body = world.bodyMap.get(physicsActionSignal.id);
+      const mass = body?.mass || 100;
+      const imp = physicsActionSignal.velocityKick
+        ? [
+            physicsActionSignal.velocityKick[0] * mass,
+            physicsActionSignal.velocityKick[1] * mass,
+            physicsActionSignal.velocityKick[2] * mass,
+          ]
+        : physicsActionSignal.impulse || [0, 6 * mass, 0];
+      world.applyImpulseAtPoint(physicsActionSignal.id, imp);
+      stateRef.current.needsRender = true;
+    } else if (physicsActionSignal.type === "wake") {
+      world.wakeAll();
+    }
+  }, [physicsActionSignal]);
+
   // Single-step FixedUpdate trigger
   useEffect(() => {
     if (!physicsStepTrigger) return;
@@ -710,12 +759,17 @@ export function ThreeViewport({
     const world = physicsWorldRef.current;
     world.setEnvironment(st.envConfig);
     world.setSolverProfile(st.solverProfile);
+    world.wakeAll();
     world.fixedUpdate();
     for (const b of world.bodies) {
       const mesh = st.meshById.get(b.id);
       if (mesh) {
         mesh.position.set(b.pos[0], b.pos[1], b.pos[2]);
-        mesh.rotation.set(b.rot[0], b.rot[1], b.rot[2]);
+        if (b.quat) {
+          mesh.quaternion.set(b.quat[0], b.quat[1], b.quat[2], b.quat[3]);
+        } else {
+          mesh.rotation.set(b.rot[0], b.rot[1], b.rot[2]);
+        }
       }
     }
     if (st.onPhysicsMetrics) {
@@ -724,11 +778,17 @@ export function ThreeViewport({
     st.needsRender = true;
   }, [physicsStepTrigger]);
 
-  // Attach Blender TransformControls Gizmo when physics is paused
+  // Attach Blender TransformControls Gizmo when physics is paused and not in Impulse mode
   useEffect(() => {
     const st = stateRef.current;
     if (!st.gizmo) return;
-    if (physicsPlaying || viewMode !== "blender" || transformMode === "select" || !selectedId) {
+    if (
+      physicsPlaying ||
+      viewMode !== "blender" ||
+      transformMode === "select" ||
+      transformMode === "impulse" ||
+      !selectedId
+    ) {
       st.gizmo.detach();
       st.gizmo.enabled = false;
       st.needsRender = true;

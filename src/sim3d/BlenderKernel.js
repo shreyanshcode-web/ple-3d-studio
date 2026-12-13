@@ -246,6 +246,168 @@ export function createPhysicsTestBenchScene() {
 }
 
 /**
+ * Pendulum Wrecking Ball & Target Tower (`cannon-es` DistanceConstraint arc + 6-DOF impact)
+ */
+export function createPendulumWreckingScene() {
+  return {
+    objects: [
+      normalizeBlenderObject({
+        id: "GANTRY_PIVOT",
+        name: "Crane Pivot Anchor",
+        shape: "box",
+        discipline: "structural",
+        category: "column",
+        min_xyz: [3.8, 4.8, 2.8],
+        max_xyz: [4.4, 5.2, 3.4],
+        color: "#334155",
+        material_type: "steel",
+        body_type: "static",
+      }),
+      normalizeBlenderObject({
+        id: "WRECK_BALL",
+        name: "Steel Wrecking Sphere (7850 kg/m3)",
+        shape: "sphere",
+        discipline: "mechanical",
+        category: "tank",
+        min_xyz: [0.4, 3.1, 2.5],
+        max_xyz: [1.6, 4.3, 3.7],
+        color: "#dc2626",
+        material_type: "steel",
+        mass_kg: 320.0,
+        body_type: "dynamic",
+        restitution: 0.42,
+        friction: 0.35,
+      }),
+      normalizeBlenderObject({
+        id: "TARGET_1",
+        name: "Concrete Pier Block #1",
+        shape: "box",
+        discipline: "civil",
+        category: "beam",
+        min_xyz: [3.8, 0.0, 2.2],
+        max_xyz: [4.6, 1.0, 4.0],
+        color: "#94a3b8",
+        material_type: "concrete",
+        body_type: "dynamic",
+        restitution: 0.15,
+        friction: 0.55,
+      }),
+      normalizeBlenderObject({
+        id: "TARGET_2",
+        name: "Timber Crate Block #2",
+        shape: "box",
+        discipline: "civil",
+        category: "equipment",
+        min_xyz: [3.85, 1.02, 2.35],
+        max_xyz: [4.55, 1.95, 3.85],
+        color: "#b45309",
+        material_type: "wood",
+        body_type: "dynamic",
+        restitution: 0.25,
+        friction: 0.5,
+      }),
+      normalizeBlenderObject({
+        id: "TARGET_3",
+        name: "Top Brass Gear #3",
+        shape: "gear",
+        discipline: "mechanical",
+        category: "gear",
+        min_xyz: [3.75, 1.98, 2.65],
+        max_xyz: [4.65, 2.48, 3.55],
+        color: "#ca8a04",
+        material_type: "brass",
+        body_type: "dynamic",
+        restitution: 0.3,
+        friction: 0.45,
+      }),
+      normalizeBlenderObject({
+        id: "TARGET_4",
+        name: "Rear Aluminum Stack",
+        shape: "cylinder",
+        discipline: "mechanical",
+        category: "equipment",
+        min_xyz: [5.4, 0.0, 2.6],
+        max_xyz: [6.2, 2.1, 3.6],
+        color: "#0ea5e9",
+        material_type: "aluminum",
+        mass_kg: 45,
+        body_type: "dynamic",
+        restitution: 0.35,
+        friction: 0.35,
+      }),
+    ],
+    joints: [
+      {
+        id: "JNT_PENDULUM_CABLE",
+        type: "distance",
+        bodyA: "GANTRY_PIVOT",
+        bodyB: "WRECK_BALL",
+        restLength: 3.15,
+        breakForceKn: 2500.0,
+      },
+    ],
+  };
+}
+
+/**
+ * Multi-Story Structural Stack for Seismic 0.45g, Wind 22 m/s, or Impulse Poke Testing
+ */
+export function createStackCollapseScene() {
+  const objects = [];
+  for (let row = 0; row < 4; row++) {
+    const y0 = row * 0.92 + 0.01;
+    const isTimber = row % 2 === 1;
+    objects.push(
+      normalizeBlenderObject({
+        id: `STACK_L_${row}`,
+        name: `Tier ${row + 1} Left Pier`,
+        shape: "box",
+        discipline: "structural",
+        category: "beam",
+        material_type: isTimber ? "wood" : "concrete",
+        body_type: "dynamic",
+        min_xyz: [4.0, y0, 2.4],
+        max_xyz: [4.75, y0 + 0.88, 3.2],
+        color: isTimber ? "#b45309" : "#94a3b8",
+        restitution: 0.15,
+        friction: 0.48,
+      }),
+      normalizeBlenderObject({
+        id: `STACK_R_${row}`,
+        name: `Tier ${row + 1} Right Pier`,
+        shape: "box",
+        discipline: "structural",
+        category: "beam",
+        material_type: isTimber ? "wood" : "concrete",
+        body_type: "dynamic",
+        min_xyz: [5.35, y0, 2.4],
+        max_xyz: [6.1, y0 + 0.88, 3.2],
+        color: isTimber ? "#b45309" : "#94a3b8",
+        restitution: 0.15,
+        friction: 0.48,
+      })
+    );
+  }
+  objects.push(
+    normalizeBlenderObject({
+      id: "STACK_CAP",
+      name: "Roof I-Beam Girder",
+      shape: "ibeam",
+      discipline: "structural",
+      category: "beam",
+      material_type: "steel",
+      body_type: "dynamic",
+      min_xyz: [3.8, 3.72, 2.35],
+      max_xyz: [6.3, 4.22, 3.25],
+      color: "#475569",
+      restitution: 0.22,
+      friction: 0.5,
+    })
+  );
+  return { objects, joints: [] };
+}
+
+/**
  * Evaluate non-destructive Blender modifiers (`Array`, `Radial`, `Mirror`)
  * into flattened live scene instances while preserving BMesh shape/deformation metadata.
  */

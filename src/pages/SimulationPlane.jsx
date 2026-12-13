@@ -39,6 +39,7 @@ import {
   Unlock,
   Waves,
   Wrench,
+  Zap,
 } from "lucide-react";
 
 import { FALLBACK_SCENE, localDetectClashes } from "../api/telemetryClient.js";
@@ -48,7 +49,9 @@ import {
   MATERIAL_PRESETS,
   PRIMITIVE_CATALOG,
   createBlenderPrimitive,
+  createPendulumWreckingScene,
   createPhysicsTestBenchScene,
+  createStackCollapseScene,
   expandBlenderScene,
   normalizeBlenderObject,
 } from "../sim3d/BlenderKernel.js";
@@ -102,6 +105,7 @@ export function SimulationPlane({
   const [physicsPlaying, setPhysicsPlaying] = useState(initialPreset === "testbench");
   const [physicsStepTrigger, setPhysicsStepTrigger] = useState(0);
   const [physicsResetTrigger, setPhysicsResetTrigger] = useState(0);
+  const [physicsActionSignal, setPhysicsActionSignal] = useState(null);
   const [cameraResetTrigger, setCameraResetTrigger] = useState(0);
   const [physicsMetrics, setPhysicsMetrics] = useState({
     simTime: 0,
@@ -117,6 +121,7 @@ export function SimulationPlane({
     activeJoints: 0,
     brokenJoints: 0,
     particleCount: 0,
+    engineBackend: "cannon-es 0.20 (6-DOF)",
   });
   const [serverPhysicsReport, setServerPhysicsReport] = useState(null);
   const [serverPhysicsBusy, setServerPhysicsBusy] = useState(false);
@@ -259,6 +264,7 @@ export function SimulationPlane({
       if (k === "g") setTransformMode("translate");
       else if (k === "r") setTransformMode("rotate");
       else if (k === "s") setTransformMode("scale");
+      else if (k === "p") setTransformMode("impulse");
       else if (e.key === "Escape") setTransformMode("select");
       else if (k === " ") {
         e.preventDefault();
@@ -284,14 +290,22 @@ export function SimulationPlane({
       setInspectorTab("memory");
       return;
     }
-    if (id === "testbench") {
+    if (id === "testbench" || id === "pendulum" || id === "stack") {
       setViewMode("blender");
       setDiscipline("mechanical");
-      const bench = createPhysicsTestBenchScene();
-      setJoints(bench.joints);
-      commitObjectChange(bench.objects, "Multi-Env UE5 Chaos & Blender Testbench");
-      setSelectedId("DROP_STEEL");
+      const demo =
+        id === "pendulum"
+          ? createPendulumWreckingScene()
+          : id === "stack"
+          ? createStackCollapseScene()
+          : createPhysicsTestBenchScene();
+      setJoints(demo.joints);
+      commitObjectChange(demo.objects, `Physics Demo (${id})`);
+      setSelectedId(demo.objects[1]?.id || demo.objects[0]?.id || null);
       setInspectorTab("physics");
+      if (id === "pendulum") {
+        setPhysicsPlaying(true);
+      }
       return;
     }
     setViewMode("blender");
@@ -652,6 +666,7 @@ export function SimulationPlane({
               { id: "translate", title: "Move (G)", icon: Move },
               { id: "rotate", title: "Rotate (R)", icon: RotateCw },
               { id: "scale", title: "Scale (S)", icon: Maximize2 },
+              { id: "impulse", title: "Physics Impulse Poke (P)", icon: Zap },
             ].map((tool) => {
               const Icon = tool.icon;
               return (
@@ -663,7 +678,13 @@ export function SimulationPlane({
                   title={tool.title}
                 >
                   <Icon size={13} />
-                  <span>{tool.id === "translate" ? "Move" : tool.id.charAt(0).toUpperCase() + tool.id.slice(1)}</span>
+                  <span>
+                    {tool.id === "translate"
+                      ? "Move"
+                      : tool.id === "impulse"
+                      ? "Impulse"
+                      : tool.id.charAt(0).toUpperCase() + tool.id.slice(1)}
+                  </span>
                 </button>
               );
             })}
@@ -776,6 +797,12 @@ export function SimulationPlane({
               <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("testbench")}>
                 + Chaos Drop/Flood Bench
               </button>
+              <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("pendulum")}>
+                + Pendulum Smash
+              </button>
+              <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("stack")}>
+                + Seismic Tower Stack
+              </button>
 
               {/* Blender Z-Shading Modes Strip */}
               <div className="shading-pills" role="group" aria-label="Viewport Shading Mode">
@@ -822,6 +849,7 @@ export function SimulationPlane({
               physicsPlaying={physicsPlaying}
               physicsStepTrigger={physicsStepTrigger}
               physicsResetTrigger={physicsResetTrigger}
+              physicsActionSignal={physicsActionSignal}
               cameraResetTrigger={cameraResetTrigger}
               envConfig={activeEnvConfig}
               onSelectObject={(meta) => {
@@ -865,16 +893,17 @@ export function SimulationPlane({
             )}
           </div>
 
-          {/* Bottom Unreal/NVIDIA/AMD Telemetry Strip */}
+          {/* Bottom Unreal/NVIDIA/AMD & Cannon-ES Telemetry Strip */}
           <footer className="plane-hud-bar">
+            <span><strong>Engine:</strong> {physicsMetrics.engineBackend || "cannon-es 6-DOF"}</span>
             <span><strong>t:</strong> {physicsMetrics.simTime}s</span>
             <span><strong>KE:</strong> {physicsMetrics.ke} J</span>
             <span><strong>PE:</strong> {physicsMetrics.pe} J</span>
             <span><strong>Peak Stress:</strong> {physicsMetrics.maxStressKpa} kPa</span>
             <span><strong>Impact:</strong> {physicsMetrics.peakImpactKn} kN</span>
-            <span><strong>Broadphase Culled:</strong> {physicsMetrics.culledPairs} pairs</span>
+            <span><strong>SAP Culled:</strong> {physicsMetrics.culledPairs}</span>
             <span><strong>Particles:</strong> {physicsMetrics.particleCount}</span>
-            <span><strong>Joints:</strong> {physicsMetrics.activeJoints} ok / {physicsMetrics.brokenJoints} broken</span>
+            <span><strong>Joints:</strong> {physicsMetrics.activeJoints}/{physicsMetrics.brokenJoints} brk</span>
             <span style={{ marginLeft: "auto" }}>
               <strong>Cache:</strong> L1 {cacheStats.l1_hits || 0} / L2 {cacheStats.l2_hits || 0} ·{" "}
               <strong>Audit:</strong> {auditStats.valid ? "Merkle OK" : "ERR"}
@@ -1134,6 +1163,117 @@ export function SimulationPlane({
                       </label>
                     </div>
                   </div>
+
+                  {/* Per-Object Cannon-ES RigidBody Physics Component */}
+                  <div className="mod-card">
+                    <h5>RigidBody Physics Component (cannon-es 6-DOF)</h5>
+                    <div className="mod-two-col">
+                      <label>
+                        Body Mode
+                        <select
+                          value={selectedObj.body_type || "dynamic"}
+                          onChange={(e) =>
+                            updateSelectedProp((el) => ({
+                              ...el,
+                              body_type: e.target.value,
+                              is_static: e.target.value === "static",
+                            }))
+                          }
+                        >
+                          <option value="dynamic">Dynamic (Simulated)</option>
+                          <option value="static">Static (Anchored)</option>
+                        </select>
+                      </label>
+                      <label>
+                        Mass Override (kg)
+                        <input
+                          type="number"
+                          min="1"
+                          step="10"
+                          placeholder="Auto (density)"
+                          value={selectedObj.mass_kg ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value === "" ? undefined : Math.max(1, Number(e.target.value));
+                            updateSelectedProp((el) => ({ ...el, mass_kg: val }));
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="mod-two-col">
+                      <label>
+                        Restitution ({Number(selectedObj.restitution ?? 0.25).toFixed(2)})
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={selectedObj.restitution ?? 0.25}
+                          onChange={(e) =>
+                            updateSelectedProp((el) => ({ ...el, restitution: parseFloat(e.target.value) }))
+                          }
+                        />
+                      </label>
+                      <label>
+                        Friction ({Number(selectedObj.friction ?? 0.5).toFixed(2)})
+                        <input
+                          type="range"
+                          min="0"
+                          max="1.2"
+                          step="0.05"
+                          value={selectedObj.friction ?? 0.5}
+                          onChange={(e) =>
+                            updateSelectedProp((el) => ({ ...el, friction: parseFloat(e.target.value) }))
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <div className="sculta-actions" style={{ marginTop: 8, marginBottom: 0 }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: "5px 9px", fontSize: 11.5 }}
+                        onClick={() => {
+                          updateSelectedProp((el) => ({
+                            ...el,
+                            body_type: "dynamic",
+                            is_static: false,
+                            min_xyz: [el.min_xyz[0], el.min_xyz[1] + 2.8, el.min_xyz[2]],
+                            max_xyz: [el.max_xyz[0], el.max_xyz[1] + 2.8, el.max_xyz[2]],
+                          }));
+                          setPhysicsPlaying(true);
+                        }}
+                      >
+                        Drop +2.8m
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: "5px 9px", fontSize: 11.5 }}
+                        onClick={() => {
+                          setPhysicsPlaying(true);
+                          if (selectedObj.body_type === "static") {
+                            updateSelectedProp((el) => ({
+                              ...el,
+                              body_type: "dynamic",
+                              is_static: false,
+                              initialVelocity: [5.0, 4.0, 1.2],
+                            }));
+                          } else {
+                            setPhysicsActionSignal({
+                              type: "poke",
+                              id: selectedObj.id,
+                              velocityKick: [5.5, 4.2, (Math.random() - 0.5) * 3.0],
+                              nonce: Date.now(),
+                            });
+                          }
+                        }}
+                      >
+                        <Zap size={12} /> Impulse Kick
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1259,6 +1399,12 @@ export function SimulationPlane({
                 <button type="button" className="btn-primary" onClick={handleVerifyPhysicsServer} disabled={serverPhysicsBusy}>
                   <Waves size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
                   {serverPhysicsBusy ? "Simulating..." : "Run 120-Step Solver Audit"}
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("pendulum")}>
+                  Pendulum Demo
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("stack")}>
+                  Stack Collapse
                 </button>
               </div>
 
