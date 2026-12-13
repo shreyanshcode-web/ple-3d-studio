@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
+  Bot,
   Box,
   Camera,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   Cylinder,
   Download,
   Gauge,
+  KeyRound,
   Layers,
   Lock,
   Magnet,
@@ -54,6 +56,7 @@ import {
   normalizeBlenderObject,
 } from "../sim3d/BlenderKernel.js";
 import { PHYSICS_ENVIRONMENTS, SOLVER_PROFILES } from "../sim3d/UnrealChaosEngine.js";
+import { GEMINI_AGENT_MODELS } from "../sim3d/geminiAgentEngine.js";
 import { DISCIPLINE_SANDBOX_OBJECTS, objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
 
 const SHADING_MODES = [
@@ -167,11 +170,24 @@ export function SimulationPlane({
   const [scultaBusy, setScultaBusy] = useState(false);
   const [scultaError, setScultaError] = useState("");
 
-  // AI 3D Co-Pilot Agent State
+  // Autonomous Gemini 3D Engineering Agent State
+  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
+  const [geminiApiKey, setGeminiApiKey] = useState(() => {
+    try {
+      return typeof window !== "undefined" ? window.sessionStorage.getItem("ple_gemini_key") || "" : "";
+    } catch {
+      return "";
+    }
+  });
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
+  const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
+  const [agentAutoSimulate, setAgentAutoSimulate] = useState(true);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentMode, setAgentMode] = useState("append");
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentBanner, setAgentBanner] = useState("");
+  const [agentTrace, setAgentTrace] = useState([]);
+  const [agentUsage, setAgentUsage] = useState(null);
   const [agentLog, setAgentLog] = useState([]);
 
   // Graph Memory Search
@@ -184,6 +200,9 @@ export function SimulationPlane({
     client.fetchScultaTemplates().then((tplRes) => {
       if (tplRes?.version) setScultaVersion(tplRes.version);
       if (tplRes?.templates) setScultaTemplates(tplRes.templates);
+    });
+    client.checkGeminiStatus().then((status) => {
+      if (status?.server_key_configured) setServerGeminiConfigured(true);
     });
   }, [client]);
 
@@ -501,11 +520,26 @@ export function SimulationPlane({
     setScultaError("");
     setPhysicsPlaying(false);
     try {
-      const res = await client.runCadAgent({
+      const overrides =
+        envKey === "custom"
+          ? {
+              gravity: [0, Number(customEnv.gravityY), 0],
+              wind: [Number(customEnv.windX), 0, Number(customEnv.windZ)],
+              water_level: Number(customEnv.waterLevel),
+              seismic_g: Number(customEnv.seismicG),
+              air_density: Number(customEnv.airDensity),
+            }
+          : null;
+      const res = await client.runAutonomousGeminiAgent({
         prompt,
         discipline,
         mode: useMode,
+        environment: envKey === "custom" ? "earth" : envKey,
+        solverProfile,
         objects: expandedObjects,
+        envOverrides: overrides,
+        model: geminiModel,
+        apiKey: geminiApiKey,
       });
       if (Array.isArray(res.objects)) {
         const next = res.objects.map(normalizeBlenderObject);
@@ -519,19 +553,37 @@ export function SimulationPlane({
       if (res.sculta_code) setScultaCode(res.sculta_code);
       if (res.sculta_result) setScultaResult(res.sculta_result);
       if (res.clash_report) setClashReport(res.clash_report);
+      if (res.physics_report) setServerPhysicsReport(res.physics_report);
+      if (Array.isArray(res.trace)) setAgentTrace(res.trace);
+      if (res.usage) setAgentUsage(res.usage);
+      if (res.environment && res.environment !== envKey && envKey !== "custom") {
+        handleSelectEnvPreset(res.environment);
+      }
       setViewMode("blender");
       setTransformMode("translate");
-      setAgentBanner(res.agent_message || "AI agent built and verified 3D geometry.");
+      setInspectorTab("agent");
+      setInspectorOpen(true);
+      setAgentBanner(
+        res.agent_message ||
+          `Autonomous agent (${res.used_llm ? res.model : "closed-loop"}) built & verified 3D geometry.`
+      );
       setAgentLog((prev) => [
         {
           prompt,
+          model: res.model || geminiModel,
+          usedLlm: Boolean(res.used_llm),
           message: res.agent_message,
           added: (res.added_objects || []).map((o) => o.name),
-          watertight: res.sculta_result?.diagnostics?.all_watertight,
+          overallPass: res.overall_pass,
           clashFree: res.clash_report?.clash_free,
+          turns: (res.trace || []).length,
         },
         ...prev.slice(0, 7),
       ]);
+      if (agentAutoSimulate) {
+        setPhysicsResetTrigger((n) => n + 1);
+        setTimeout(() => setPhysicsPlaying(true), 60);
+      }
       if (typeof overridePrompt !== "string") setAgentPrompt("");
       if (onSyncTelemetry) await onSyncTelemetry();
     } catch (err) {
@@ -904,10 +956,18 @@ export function SimulationPlane({
                   <button
                     type="button"
                     className="preset-chip"
-                    onClick={() => handleRunCadAgent("Create structural frame bay with 2 girders and 2 W14x90 I-beam columns", "replace")}
+                    onClick={() => handleRunCadAgent("Create a structural truss bay on seismic spring isolators, simulate 0.45g shake, and add footings if needed", "replace")}
                     disabled={agentBusy}
                   >
-                    + I-Beam Bay
+                    + Seismic Frame Bay
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => handleRunCadAgent("Create a chilled-water pump skid in Flood Basin water and attach buoyant pontoons if it sinks", "replace")}
+                    disabled={agentBusy}
+                  >
+                    + Flood Pump Skid
                   </button>
                   <button
                     type="button"
@@ -935,27 +995,40 @@ export function SimulationPlane({
                   handleRunCadAgent();
                 }}
               >
-                <Sparkles size={14} className="agent-spark" aria-hidden="true" />
+                <Bot size={14} className="agent-spark" aria-hidden="true" />
+                <select
+                  aria-label="Gemini Agent Model"
+                  value={geminiModel}
+                  onChange={(e) => setGeminiModel(e.target.value)}
+                  className="agent-mode-select"
+                  disabled={agentBusy}
+                >
+                  {GEMINI_AGENT_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="text"
                   value={agentPrompt}
                   onChange={(e) => setAgentPrompt(e.target.value)}
-                  placeholder="Ask Blender AI Builder (e.g. '2 meshing involute spur gears and a spring isolator')..."
-                  aria-label="AI 3D Co-Pilot instruction"
+                  placeholder="Ask Autonomous Gemini Agent to build, simulate & fix 3D engineering assemblies..."
+                  aria-label="Autonomous Gemini 3D Agent instruction"
                   disabled={agentBusy}
                 />
-                <select value={agentMode} onChange={(e) => setAgentMode(e.target.value)} className="agent-mode-select">
+                <select value={agentMode} onChange={(e) => setAgentMode(e.target.value)} className="agent-mode-select" aria-label="Agent Scene Mode">
                   <option value="append">Append</option>
                   <option value="replace">Replace</option>
                 </select>
                 <button type="submit" className="btn-primary" style={{ padding: "5px 11px", fontSize: 12 }} disabled={agentBusy}>
-                  {agentBusy ? "Building..." : "Build 3D"}
+                  {agentBusy ? "Solving..." : "Run Agent"}
                 </button>
               </form>
 
               {agentBanner && (
                 <div className="agent-status-banner">
-                  <span><strong>Blender AI:</strong> {agentBanner}</span>
+                  <span><strong>Gemini Agent:</strong> {agentBanner}</span>
                   <button type="button" onClick={() => setAgentBanner("")} aria-label="Dismiss message">
                     <X size={12} />
                   </button>
@@ -988,6 +1061,9 @@ export function SimulationPlane({
               <button type="button" role="tab" aria-selected={inspectorTab === "outliner"} className={inspectorTab === "outliner" ? "active" : ""} onClick={() => setInspectorTab("outliner")}>
                 Outliner
               </button>
+              <button type="button" role="tab" aria-selected={inspectorTab === "agent"} className={inspectorTab === "agent" ? "active" : ""} onClick={() => setInspectorTab("agent")}>
+                Agent
+              </button>
               <button type="button" role="tab" aria-selected={inspectorTab === "physics"} className={inspectorTab === "physics" ? "active" : ""} onClick={() => setInspectorTab("physics")}>
                 Chaos/GPU
               </button>
@@ -998,6 +1074,130 @@ export function SimulationPlane({
                 Memory
               </button>
             </div>
+
+            {inspectorTab === "agent" && (
+              <div className="tab-content" role="tabpanel">
+                <div className="mod-card">
+                  <h5>Autonomous Gemini Agent Runtime</h5>
+                  <p style={{ margin: "0 0 8px", fontSize: 11.5, color: "var(--text-muted)" }}>
+                    Status:{" "}
+                    <strong>
+                      {serverGeminiConfigured
+                        ? "Vercel GEMINI_API_KEY Active"
+                        : geminiApiKey
+                        ? "Session Gemini Key Active"
+                        : "Closed-Loop Local Solver (Add key for Gemini 4)"}
+                    </strong>
+                  </p>
+                  <label style={{ display: "block", fontSize: 11.5, marginBottom: 6 }}>
+                    Model (@google/genai Interactions API)
+                    <select
+                      value={geminiModel}
+                      onChange={(e) => setGeminiModel(e.target.value)}
+                      style={{ width: "100%", marginTop: 3 }}
+                    >
+                      {GEMINI_AGENT_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, marginBottom: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={agentAutoSimulate}
+                      onChange={(e) => setAgentAutoSimulate(e.target.checked)}
+                    />
+                    <span>Auto-run 60Hz live physics after Gemini finishes</span>
+                  </label>
+                  {!serverGeminiConfigured && (
+                    <form
+                      className="gemini-key-box"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const cleaned = geminiKeyDraft.trim();
+                        setGeminiApiKey(cleaned);
+                        try {
+                          if (cleaned) window.sessionStorage.setItem("ple_gemini_key", cleaned);
+                          else window.sessionStorage.removeItem("ple_gemini_key");
+                        } catch {}
+                        setGeminiKeyDraft("");
+                      }}
+                    >
+                      <label htmlFor="gemini-session-key-input" style={{ fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}>
+                        <KeyRound size={12} /> Session Gemini API Key (session-only)
+                      </label>
+                      <div style={{ display: "flex", gap: 5, marginTop: 4 }}>
+                        <input
+                          id="gemini-session-key-input"
+                          name="geminiSessionKey"
+                          type="password"
+                          autoComplete="off"
+                          value={geminiKeyDraft}
+                          onChange={(e) => setGeminiKeyDraft(e.target.value)}
+                          placeholder={geminiApiKey ? "Key stored in browser session" : "Paste Gemini API key..."}
+                          aria-label="Session Gemini API Key"
+                        />
+                        <button
+                          type="submit"
+                          className="btn-secondary"
+                          style={{ padding: "4px 8px", fontSize: 11 }}
+                        >
+                          Save
+                        </button>
+                        {geminiApiKey && (
+                          <button
+                            type="button"
+                            className="mini-btn danger"
+                            onClick={() => {
+                              setGeminiApiKey("");
+                              try {
+                                window.sessionStorage.removeItem("ple_gemini_key");
+                              } catch {}
+                            }}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                {agentUsage && (agentUsage.input_tokens > 0 || agentUsage.output_tokens > 0) && (
+                  <div className="detail-card">
+                    <h4>Gemini Interactions Token Usage</h4>
+                    <p style={{ margin: 0, fontSize: 11.5 }}>
+                      In: <strong>{agentUsage.input_tokens}</strong> · Out: <strong>{agentUsage.output_tokens}</strong> · Cached:{" "}
+                      <strong>{agentUsage.cached_tokens}</strong>
+                    </p>
+                  </div>
+                )}
+
+                <div className="detail-card">
+                  <h4>Autonomous Tool &amp; Simulation Trace ({agentTrace.length})</h4>
+                  {agentTrace.length === 0 ? (
+                    <p style={{ margin: 0, fontSize: 11.5, color: "var(--text-muted)" }}>
+                      Run a mission below to see Gemini create 3D parts, simulate 6-DOF physics, inspect stress/clashes, and synthesize stabilizing repairs.
+                    </p>
+                  ) : (
+                    <ul className="trace-list">
+                      {agentTrace.map((t, idx) => (
+                        <li key={idx} className={`trace-step ${t.ok ? "ok" : "warn"}`}>
+                          <div className="trace-step-head">
+                            <strong>Turn {t.turn} · {t.tool}</strong>
+                            <span className={`pill-mini ${t.ok ? "ok" : "warn"}`}>{t.ok ? "OK" : "FIX"}</span>
+                          </div>
+                          {t.thought && <div className="trace-thought">{t.thought}</div>}
+                          <div className="trace-summary">{t.summary}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
 
             {inspectorTab === "outliner" && (
               <div className="tab-content" role="tabpanel">

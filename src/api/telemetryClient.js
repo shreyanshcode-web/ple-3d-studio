@@ -6,6 +6,7 @@
 
 import { MATERIAL_PRESETS, normalizeBlenderObject } from "../sim3d/BlenderKernel.js";
 import { PHYSICS_ENVIRONMENTS, UnrealChaosWorld } from "../sim3d/UnrealChaosEngine.js";
+import { runGeminiAutonomousAgent } from "../sim3d/geminiAgentEngine.js";
 import { objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
 
 export const FALLBACK_SCENE = {
@@ -430,6 +431,71 @@ export class TelemetryClient {
         urls: {},
       };
     }
+  }
+
+  async checkGeminiStatus() {
+    try {
+      return await this._getJson("/api/gemini-agent");
+    } catch {
+      return { ok: false, server_key_configured: false, default_model: "gemini-4-hydrogen" };
+    }
+  }
+
+  async runAutonomousGeminiAgent({
+    prompt,
+    discipline = "mechanical",
+    mode = "append",
+    environment = "earth",
+    solverProfile = "unreal_chaos",
+    objects = [],
+    envOverrides = null,
+    model = "gemini-4-hydrogen",
+    apiKey = "",
+    maxTurns = 7,
+  }) {
+    const payload = {
+      prompt,
+      discipline,
+      mode,
+      environment,
+      solver_profile: solverProfile,
+      objects,
+      env_overrides: envOverrides,
+      model,
+      max_turns: maxTurns,
+      session_id: "studio-gemini-agent",
+    };
+
+    try {
+      const headers = { "Content-Type": "application/json" };
+      if (apiKey && apiKey.trim()) {
+        headers["X-Gemini-Api-Key"] = apiKey.trim();
+      }
+      const resp = await fetch(`${this.baseUrl}/api/gemini-agent`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const ct = resp.headers.get("content-type") || "";
+      if (resp.ok && ct.includes("application/json")) {
+        return await resp.json();
+      }
+    } catch {
+      // Fall through to in-browser closed-loop engine / Python CAD fallback
+    }
+
+    return runGeminiAutonomousAgent({
+      prompt,
+      discipline,
+      mode,
+      environment,
+      solverProfile,
+      objects,
+      envOverrides,
+      model,
+      apiKey,
+      maxTurns,
+    });
   }
 
   async runCadAgent({ prompt, discipline = "mechanical", mode = "append", objects = [] }) {
