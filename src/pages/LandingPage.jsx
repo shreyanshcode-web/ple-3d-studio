@@ -153,7 +153,15 @@ export function LandingPage({
                 onClick={() => onEnterStudio("mechanical", "testbench")}
               >
                 <Waves size={15} aria-hidden="true" />
-                <span>Open Chaos Physics Testbench</span>
+                <span>Chaos &amp; Flood Bench</span>
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => onEnterStudio("mechanical", "pendulum")}
+              >
+                <Activity size={15} aria-hidden="true" />
+                <span>Pendulum 6-DOF Demo</span>
               </button>
               <button
                 type="button"
@@ -161,7 +169,7 @@ export function LandingPage({
                 onClick={() => onEnterStudio("graph")}
               >
                 <Network size={15} aria-hidden="true" />
-                <span>Inspect 3D Graph Memory</span>
+                <span>3D Graph Memory</span>
               </button>
             </div>
           </div>
@@ -176,8 +184,8 @@ export function LandingPage({
               <span className="metric-lbl">Google Sponsored Models + Universal CLI</span>
             </div>
             <div className="hero-metric-tile">
-              <span className="metric-num">UE5 / TGS</span>
-              <span className="metric-lbl">Unreal Chaos + NVIDIA PhysX + AMD Spatial Hash</span>
+              <span className="metric-num">6-DOF</span>
+              <span className="metric-lbl">cannon-es + Unreal Chaos + NVIDIA PhysX + AMD</span>
             </div>
             <div className="hero-metric-tile">
               <span className="metric-num">

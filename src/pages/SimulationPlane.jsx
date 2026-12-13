@@ -8,11 +8,8 @@ import {
   Camera,
   CheckCircle2,
   Copy,
-  Cpu,
   Cylinder,
   Download,
-  Eye,
-  Flame,
   Gauge,
   Layers,
   Lock,
@@ -22,6 +19,8 @@ import {
   MousePointer,
   Move,
   Network,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
   Plus,
@@ -31,14 +30,13 @@ import {
   Scissors,
   Search,
   SkipForward,
-  Sliders,
   Sparkles,
   Sun,
   Trash2,
   Undo2,
   Unlock,
   Waves,
-  Wrench,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -81,11 +79,17 @@ export function SimulationPlane({
   const [discipline, setDiscipline] = useState(
     initialDiscipline === "graph" ? "mechanical" : initialDiscipline || "mechanical"
   );
+  const [activeSceneKey, setActiveSceneKey] = useState(
+    initialPreset || (initialDiscipline === "graph" ? "graph" : initialDiscipline || "mechanical")
+  );
   const [viewMode, setViewMode] = useState(initialDiscipline === "graph" ? "graph" : "blender");
   const [shadingMode, setShadingMode] = useState("rendered");
   const [inspectorTab, setInspectorTab] = useState(
     initialDiscipline === "graph" ? "memory" : initialPreset === "testbench" ? "physics" : "outliner"
   );
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+
   const [transformMode, setTransformMode] = useState("translate");
   const [xray, setXray] = useState(false);
   const [snapGrid, setSnapGrid] = useState(false);
@@ -130,6 +134,12 @@ export function SimulationPlane({
   const initialData = useMemo(() => {
     if (initialPreset === "testbench") {
       return createPhysicsTestBenchScene();
+    }
+    if (initialPreset === "pendulum") {
+      return createPendulumWreckingScene();
+    }
+    if (initialPreset === "stack") {
+      return createStackCollapseScene();
     }
     const d = initialDiscipline === "graph" ? "mechanical" : initialDiscipline;
     const raw =
@@ -244,7 +254,7 @@ export function SimulationPlane({
     });
   }, [syncAfterModelChange]);
 
-  // Blender Keyboard Shortcuts: G/R/S/Esc/Space/Ctrl+Z/Ctrl+Y
+  // Blender Keyboard Shortcuts: G/R/S/P/Esc/Space/Ctrl+Z/Ctrl+Y
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -265,8 +275,10 @@ export function SimulationPlane({
       else if (k === "r") setTransformMode("rotate");
       else if (k === "s") setTransformMode("scale");
       else if (k === "p") setTransformMode("impulse");
-      else if (e.key === "Escape") setTransformMode("select");
-      else if (k === " ") {
+      else if (e.key === "Escape") {
+        setTransformMode("select");
+        setAddMenuOpen(false);
+      } else if (k === " ") {
         e.preventDefault();
         setPhysicsPlaying((p) => !p);
       }
@@ -280,48 +292,6 @@ export function SimulationPlane({
     setSolverProfile(prof.key);
     setDlssScale(prof.dlssScale);
     setAmdCasSharpness(prof.amdCasSharpness);
-  };
-
-  const loadDisciplineScene = (id) => {
-    setPhysicsPlaying(false);
-    setPhysicsResetTrigger((n) => n + 1);
-    if (id === "graph") {
-      setViewMode("graph");
-      setInspectorTab("memory");
-      return;
-    }
-    if (id === "testbench" || id === "pendulum" || id === "stack") {
-      setViewMode("blender");
-      setDiscipline("mechanical");
-      const demo =
-        id === "pendulum"
-          ? createPendulumWreckingScene()
-          : id === "stack"
-          ? createStackCollapseScene()
-          : createPhysicsTestBenchScene();
-      setJoints(demo.joints);
-      commitObjectChange(demo.objects, `Physics Demo (${id})`);
-      setSelectedId(demo.objects[1]?.id || demo.objects[0]?.id || null);
-      setInspectorTab("physics");
-      if (id === "pendulum") {
-        setPhysicsPlaying(true);
-      }
-      return;
-    }
-    setViewMode("blender");
-    setDiscipline(id);
-    setJoints([]);
-    const raw =
-      id === "mechanical"
-        ? structuredClone(snapshot?.scene?.elements || FALLBACK_SCENE.elements)
-        : structuredClone(DISCIPLINE_SANDBOX_OBJECTS[id] || []);
-    const next = raw.map(normalizeBlenderObject);
-    commitObjectChange(next, `PLE ${id.toUpperCase()} Sandbox`);
-    setSelectedId(next[next.length - 1]?.id || null);
-    setSelectedMeta(null);
-    if (scultaTemplates[id]?.code) {
-      setScultaCode(scultaTemplates[id].code);
-    }
   };
 
   const handleSelectEnvPreset = (nextKey) => {
@@ -339,6 +309,55 @@ export function SimulationPlane({
     }
   };
 
+  const loadDisciplineScene = (id) => {
+    setActiveSceneKey(id);
+    setPhysicsPlaying(false);
+    setPhysicsResetTrigger((n) => n + 1);
+    setAddMenuOpen(false);
+    if (id === "graph") {
+      setViewMode("graph");
+      setInspectorTab("memory");
+      return;
+    }
+    if (id === "testbench" || id === "pendulum" || id === "stack") {
+      setViewMode("blender");
+      setDiscipline("mechanical");
+      const demo =
+        id === "pendulum"
+          ? createPendulumWreckingScene()
+          : id === "stack"
+          ? createStackCollapseScene()
+          : createPhysicsTestBenchScene();
+      setJoints(demo.joints);
+      commitObjectChange(demo.objects, `Physics Demo (${id})`);
+      setSelectedId(demo.objects[1]?.id || demo.objects[0]?.id || null);
+      if (id === "pendulum") {
+        handleSelectEnvPreset("earth");
+        setPhysicsPlaying(true);
+      } else if (id === "stack") {
+        handleSelectEnvPreset("seismic");
+      } else if (id === "testbench") {
+        handleSelectEnvPreset("flood");
+      }
+      return;
+    }
+    setViewMode("blender");
+    setDiscipline(id);
+    setJoints([]);
+    handleSelectEnvPreset("earth");
+    const raw =
+      id === "mechanical"
+        ? structuredClone(snapshot?.scene?.elements || FALLBACK_SCENE.elements)
+        : structuredClone(DISCIPLINE_SANDBOX_OBJECTS[id] || []);
+    const next = raw.map(normalizeBlenderObject);
+    commitObjectChange(next, `PLE ${id.toUpperCase()} Sandbox`);
+    setSelectedId(next[next.length - 1]?.id || null);
+    setSelectedMeta(null);
+    if (scultaTemplates[id]?.code) {
+      setScultaCode(scultaTemplates[id].code);
+    }
+  };
+
   const handleTransformObject = useCallback(
     (id, bounds) => {
       commitObjectChange((prev) => prev.map((el) => (el.id === id ? { ...el, ...bounds } : el)));
@@ -351,6 +370,7 @@ export function SimulationPlane({
     commitObjectChange((prev) => [...prev, newEl]);
     setSelectedId(newEl.id);
     setViewMode("blender");
+    setAddMenuOpen(false);
   };
 
   const handleDuplicateSelected = () => {
@@ -426,6 +446,7 @@ export function SimulationPlane({
   const handleVerifyPhysicsServer = async () => {
     setServerPhysicsBusy(true);
     setInspectorTab("physics");
+    setInspectorOpen(true);
     try {
       const overrides =
         envKey === "custom"
@@ -454,6 +475,7 @@ export function SimulationPlane({
     setScultaBusy(true);
     setScultaError("");
     setInspectorTab("sculta");
+    setInspectorOpen(true);
     try {
       const res = await client.evalSculta(scultaCode, { strict: true, critique: true, unit: "m" });
       setScultaResult(res);
@@ -538,7 +560,7 @@ export function SimulationPlane({
 
   return (
     <div className={`plane-root theme-${theme}`}>
-      {/* Slim Top Navigation, Solver Engine & Physics Transport Bar */}
+      {/* Single Compact Studio Header */}
       <header className="plane-topbar">
         <div className="plane-brand-row">
           <button type="button" className="btn-ghost" onClick={onBackToLanding}>
@@ -546,19 +568,36 @@ export function SimulationPlane({
             <span>Overview</span>
           </button>
 
-          <div className="scene-switch-pills">
+          <label className="env-select-wrap" title="Switch Discipline or Physics Demo Scene">
+            <Box size={13} aria-hidden="true" />
+            <select
+              aria-label="Scene Preset"
+              value={activeSceneKey}
+              onChange={(e) => loadDisciplineScene(e.target.value)}
+            >
+              <option value="mechanical">Mechanical MEP Bay</option>
+              <option value="structural">Structural Steel Frame</option>
+              <option value="civil">Civil Site Grading (IFC)</option>
+              <option value="electrical">Electrical Switchboard Room</option>
+              <option value="testbench">Chaos Drop &amp; Flood Bench</option>
+              <option value="pendulum">Pendulum Wrecking Demo</option>
+              <option value="stack">Seismic Tower Stack</option>
+              <option value="graph">3D Temporal Graph Memory</option>
+            </select>
+          </label>
+
+          <div className="quick-scene-tabs">
             {[
-              { id: "mechanical", label: "Mechanical" },
-              { id: "structural", label: "Structural" },
-              { id: "civil", label: "Civil" },
-              { id: "electrical", label: "Electrical" },
-              { id: "testbench", label: "Chaos Testbench" },
+              { id: "mechanical", label: "MEP" },
+              { id: "testbench", label: "Chaos Bench" },
+              { id: "pendulum", label: "Pendulum" },
+              { id: "stack", label: "Stack" },
               { id: "graph", label: "3D Graph" },
             ].map((item) => {
               const active =
                 item.id === "graph"
                   ? viewMode === "graph"
-                  : item.id === discipline && viewMode !== "graph";
+                  : activeSceneKey === item.id && viewMode !== "graph";
               return (
                 <button
                   key={item.id}
@@ -573,7 +612,7 @@ export function SimulationPlane({
           </div>
         </div>
 
-        {/* Unreal Chaos / NVIDIA PhysX / AMD FidelityFX + Environment Transport */}
+        {/* Engine, Environment & Physics Simulation Transport */}
         <div className="physics-transport">
           <label className="env-select-wrap" title="Physics & GPU Post-Processing Profile">
             <Gauge size={13} aria-hidden="true" />
@@ -584,7 +623,7 @@ export function SimulationPlane({
             >
               {Object.values(SOLVER_PROFILES).map((prof) => (
                 <option key={prof.key} value={prof.key}>
-                  {prof.label}
+                  {prof.badge}
                 </option>
               ))}
             </select>
@@ -599,7 +638,7 @@ export function SimulationPlane({
             >
               {Object.values(PHYSICS_ENVIRONMENTS).map((env) => (
                 <option key={env.key} value={env.key}>
-                  {env.label}
+                  {env.shortLabel}
                 </option>
               ))}
             </select>
@@ -607,7 +646,7 @@ export function SimulationPlane({
 
           <button
             type="button"
-            className={`tab-btn compact ${physicsPlaying ? "active" : ""}`}
+            className={`tab-btn compact sim-toggle ${physicsPlaying ? "active" : ""}`}
             onClick={() => setPhysicsPlaying((p) => !p)}
             title="Play/Pause 60Hz FixedUpdate Physics (Space)"
           >
@@ -632,7 +671,7 @@ export function SimulationPlane({
               setPhysicsPlaying(false);
               setPhysicsResetTrigger((n) => n + 1);
             }}
-            title="Reset Simulation Bodies & Joints"
+            title="Reset Bodies & Constraints"
           >
             <RotateCcw size={13} />
           </button>
@@ -646,186 +685,25 @@ export function SimulationPlane({
             </button>
           </div>
 
-          <button type="button" className="tab-btn compact" onClick={() => setCameraResetTrigger((n) => n + 1)} title="Reset Camera">
-            <Camera size={13} />
+          <button
+            type="button"
+            className={`tab-btn compact ${inspectorOpen ? "active" : ""}`}
+            onClick={() => setInspectorOpen((o) => !o)}
+            title={inspectorOpen ? "Hide Inspector Panel" : "Show Inspector Panel"}
+            aria-label={inspectorOpen ? "Hide Inspector Panel" : "Show Inspector Panel"}
+          >
+            {inspectorOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
           </button>
+
           <button type="button" className="tab-btn compact" onClick={onToggleTheme} title="Toggle Theme">
             {theme === "light" ? <Moon size={13} /> : <Sun size={13} />}
           </button>
         </div>
       </header>
 
-      {/* Main 3-Column Plane: Full Blender Tool Shelf | Center 3D Plane | 4-Tab Inspector */}
-      <main className="plane-workspace">
-        {/* Left Blender Modeling Shelf */}
-        <aside className="blender-shelf" aria-label="Blender Modeling Tools">
-          <div className="shelf-section">
-            <span className="shelf-label">Gizmo</span>
-            {[
-              { id: "select", title: "Select (Esc)", icon: MousePointer },
-              { id: "translate", title: "Move (G)", icon: Move },
-              { id: "rotate", title: "Rotate (R)", icon: RotateCw },
-              { id: "scale", title: "Scale (S)", icon: Maximize2 },
-              { id: "impulse", title: "Physics Impulse Poke (P)", icon: Zap },
-            ].map((tool) => {
-              const Icon = tool.icon;
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  className={`shelf-btn ${transformMode === tool.id ? "active" : ""}`}
-                  onClick={() => setTransformMode(tool.id)}
-                  title={tool.title}
-                >
-                  <Icon size={13} />
-                  <span>
-                    {tool.id === "translate"
-                      ? "Move"
-                      : tool.id === "impulse"
-                      ? "Impulse"
-                      : tool.id.charAt(0).toUpperCase() + tool.id.slice(1)}
-                  </span>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              className={`shelf-btn ${snapGrid ? "active" : ""}`}
-              onClick={() => setSnapGrid((s) => !s)}
-              title="Toggle 0.25m Grid & 15deg Rotation Snap"
-            >
-              <Magnet size={13} />
-              <span>Snap</span>
-            </button>
-          </div>
-
-          <div className="shelf-section">
-            <span className="shelf-label">BMesh Add</span>
-            {PRIMITIVE_CATALOG.map((p) => (
-              <button
-                key={p.key}
-                type="button"
-                className="shelf-btn"
-                onClick={() => handleAddPrimitive(p)}
-                title={`Add ${p.label}`}
-              >
-                {p.key === "cut" ? <Scissors size={13} /> : p.key === "cylinder" ? <Cylinder size={13} /> : <Plus size={13} />}
-                <span>{p.key === "cooling_tower" ? "Tower" : p.key.charAt(0).toUpperCase() + p.key.slice(1)}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="shelf-section">
-            <span className="shelf-label">View</span>
-            <button type="button" className={`shelf-btn ${viewMode === "blender" ? "active" : ""}`} onClick={() => setViewMode("blender")}>
-              <Box size={13} />
-              <span>Plane</span>
-            </button>
-            <button
-              type="button"
-              className={`shelf-btn ${viewMode === "sculta_glb" ? "active" : ""}`}
-              disabled={!scultaResult?.urls?.glb}
-              onClick={() => setViewMode("sculta_glb")}
-            >
-              <Sparkles size={13} />
-              <span>Sculta</span>
-            </button>
-            <button type="button" className={`shelf-btn ${viewMode === "graph" ? "active" : ""}`} onClick={() => setViewMode("graph")}>
-              <Network size={13} />
-              <span>Graph</span>
-            </button>
-            <button type="button" className={`shelf-btn ${xray ? "active" : ""}`} onClick={() => setXray((x) => !x)}>
-              <Layers size={13} />
-              <span>X-Ray</span>
-            </button>
-          </div>
-        </aside>
-
-        {/* Center Viewport + AI Co-Pilot + Blender Shading Strip + Live HUD */}
+      {/* Main Clean 2-Column Workspace: Full-Bleed Canvas + Collapsible 340px Inspector */}
+      <main className={`plane-workspace ${inspectorOpen ? "" : "inspector-collapsed"}`}>
         <section className="plane-center" aria-label="Interactive 3D Simulation Plane">
-          <div className="agent-copilot-bar">
-            <form
-              className="agent-prompt-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleRunCadAgent();
-              }}
-            >
-              <Sparkles size={15} className="agent-spark" aria-hidden="true" />
-              <input
-                type="text"
-                value={agentPrompt}
-                onChange={(e) => setAgentPrompt(e.target.value)}
-                placeholder="Ask AI 3D Builder (e.g. '2 meshing involute spur gears and a seismic spring isolator' or 'cooling tower')..."
-                aria-label="AI 3D Co-Pilot instruction"
-                disabled={agentBusy}
-              />
-              <select value={agentMode} onChange={(e) => setAgentMode(e.target.value)} className="agent-mode-select">
-                <option value="append">Append</option>
-                <option value="replace">Replace</option>
-              </select>
-              <button type="submit" className="btn-primary" disabled={agentBusy}>
-                {agentBusy ? "Building..." : "Build 3D"}
-              </button>
-            </form>
-
-            <div className="agent-presets">
-              <button
-                type="button"
-                className="preset-chip"
-                onClick={() => handleRunCadAgent("Create structural frame bay with 2 girders and 2 W14x90 I-beam columns", "replace")}
-                disabled={agentBusy}
-              >
-                + Structural I-Beam Bay
-              </button>
-              <button
-                type="button"
-                className="preset-chip"
-                onClick={() => handleRunCadAgent("Add 2 meshing spur gears and seismic spring isolator", "append")}
-                disabled={agentBusy}
-              >
-                + Gears &amp; Spring
-              </button>
-              <button
-                type="button"
-                className="preset-chip"
-                onClick={() => handleRunCadAgent("Add hyperboloid cooling tower shell and CHW piping with 4 NFPA 13 sprinklers", "append")}
-                disabled={agentBusy}
-              >
-                + Tower &amp; CHW
-              </button>
-              <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("testbench")}>
-                + Chaos Drop/Flood Bench
-              </button>
-              <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("pendulum")}>
-                + Pendulum Smash
-              </button>
-              <button type="button" className="preset-chip" onClick={() => loadDisciplineScene("stack")}>
-                + Seismic Tower Stack
-              </button>
-
-              {/* Blender Z-Shading Modes Strip */}
-              <div className="shading-pills" role="group" aria-label="Viewport Shading Mode">
-                {SHADING_MODES.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`shade-chip ${shadingMode === m.id ? "active" : ""}`}
-                    onClick={() => setShadingMode(m.id)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {agentBanner && (
-              <div className="agent-status-banner">
-                <strong>Blender AI Builder:</strong> {agentBanner}
-              </div>
-            )}
-          </div>
-
           <div className="plane-viewport-wrap">
             <ThreeViewport
               viewMode={viewMode}
@@ -862,12 +740,126 @@ export function SimulationPlane({
               onPhysicsMetrics={setPhysicsMetrics}
             />
 
+            {/* Floating Translucent Blender Tool Rail inside Viewport */}
+            <aside className="floating-blender-rail" aria-label="Blender Modeling Tools">
+              {[
+                { id: "select", title: "Select (Esc)", icon: MousePointer },
+                { id: "translate", title: "Move (G)", icon: Move },
+                { id: "rotate", title: "Rotate (R)", icon: RotateCw },
+                { id: "scale", title: "Scale (S)", icon: Maximize2 },
+                { id: "impulse", title: "Impulse Poke (P)", icon: Zap },
+              ].map((tool) => {
+                const Icon = tool.icon;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    className={`rail-icon-btn ${transformMode === tool.id ? "active" : ""}`}
+                    onClick={() => setTransformMode(tool.id)}
+                    title={tool.title}
+                    aria-label={tool.title}
+                  >
+                    <Icon size={15} />
+                  </button>
+                );
+              })}
+
+              <div className="rail-divider" />
+
+              <button
+                type="button"
+                className={`rail-icon-btn ${addMenuOpen ? "active" : ""}`}
+                onClick={() => setAddMenuOpen((o) => !o)}
+                title="Add Blender BMesh Primitive"
+                aria-label="Add Blender BMesh Primitive"
+              >
+                <Plus size={16} />
+              </button>
+
+              <button
+                type="button"
+                className={`rail-icon-btn ${snapGrid ? "active" : ""}`}
+                onClick={() => setSnapGrid((s) => !s)}
+                title="Grid Snap (0.25m)"
+                aria-label="Grid Snap"
+              >
+                <Magnet size={14} />
+              </button>
+
+              <button
+                type="button"
+                className={`rail-icon-btn ${xray ? "active" : ""}`}
+                onClick={() => setXray((x) => !x)}
+                title="X-Ray Wireframe"
+                aria-label="Toggle X-Ray"
+              >
+                <Layers size={14} />
+              </button>
+
+              <button
+                type="button"
+                className="rail-icon-btn"
+                onClick={() => setCameraResetTrigger((n) => n + 1)}
+                title="Reset Viewport Camera"
+                aria-label="Reset Viewport Camera"
+              >
+                <Camera size={14} />
+              </button>
+
+              <div className="rail-divider" />
+
+              <button
+                type="button"
+                className={`rail-icon-btn ${viewMode === "blender" ? "active" : ""}`}
+                onClick={() => setViewMode("blender")}
+                title="Interactive 3D Plane"
+                aria-label="Interactive 3D Plane"
+              >
+                <Box size={14} />
+              </button>
+
+              <button
+                type="button"
+                className={`rail-icon-btn ${viewMode === "graph" ? "active" : ""}`}
+                onClick={() => setViewMode("graph")}
+                title="3D Graph Memory"
+                aria-label="3D Graph Memory"
+              >
+                <Network size={14} />
+              </button>
+
+              {addMenuOpen && (
+                <div className="bmesh-popover" role="menu" aria-label="Add Mesh Catalog">
+                  <div className="popover-head">
+                    <span>Add BMesh Primitive</span>
+                    <button type="button" onClick={() => setAddMenuOpen(false)} aria-label="Close Add Mesh Menu">
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="popover-grid">
+                    {PRIMITIVE_CATALOG.map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        className="popover-item"
+                        onClick={() => handleAddPrimitive(p)}
+                      >
+                        {p.key === "cut" ? <Scissors size={12} /> : p.key === "cylinder" ? <Cylinder size={12} /> : <Plus size={12} />}
+                        <span>{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </aside>
+
+            {/* Top Floating Clash + Telemetry Pills */}
             {viewMode === "blender" && clashReport && (
               <div className={`clash-banner ${clashReport.clash_free ? "ok" : "err"}`}>
                 {clashReport.clash_free ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
                 <span>
                   {clashReport.clash_free
-                    ? `CLASH-FREE (${expandedObjects.length} instances)`
+                    ? `CLASH-FREE (${expandedObjects.length} objects)`
                     : `${clashReport.hard_clash_count} HARD CLASH`}
                 </span>
                 {!clashReport.clash_free && (
@@ -886,14 +878,93 @@ export function SimulationPlane({
 
             {shadingMode === "stress" && (
               <div className="stress-legend">
-                <span>Low Stress (0 kPa)</span>
+                <span>0 kPa</span>
                 <div className="stress-bar" />
-                <span>High Yield (&ge;650 kPa)</span>
+                <span>&ge;650 kPa</span>
               </div>
             )}
+
+            {/* Floating Bottom AI Builder + Viewport Shading Dock */}
+            <div className="floating-bottom-dock">
+              <div className="dock-top-strip">
+                <div className="shading-pills" role="group" aria-label="Viewport Shading Mode">
+                  {SHADING_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`shade-chip ${shadingMode === m.id ? "active" : ""}`}
+                      onClick={() => setShadingMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="quick-preset-row">
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => handleRunCadAgent("Create structural frame bay with 2 girders and 2 W14x90 I-beam columns", "replace")}
+                    disabled={agentBusy}
+                  >
+                    + I-Beam Bay
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => handleRunCadAgent("Add 2 meshing spur gears and seismic spring isolator", "append")}
+                    disabled={agentBusy}
+                  >
+                    + Gears &amp; Spring
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => handleRunCadAgent("Add hyperboloid cooling tower shell and CHW piping with 4 NFPA 13 sprinklers", "append")}
+                    disabled={agentBusy}
+                  >
+                    + Tower &amp; CHW
+                  </button>
+                </div>
+              </div>
+
+              <form
+                className="agent-prompt-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleRunCadAgent();
+                }}
+              >
+                <Sparkles size={14} className="agent-spark" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={agentPrompt}
+                  onChange={(e) => setAgentPrompt(e.target.value)}
+                  placeholder="Ask Blender AI Builder (e.g. '2 meshing involute spur gears and a spring isolator')..."
+                  aria-label="AI 3D Co-Pilot instruction"
+                  disabled={agentBusy}
+                />
+                <select value={agentMode} onChange={(e) => setAgentMode(e.target.value)} className="agent-mode-select">
+                  <option value="append">Append</option>
+                  <option value="replace">Replace</option>
+                </select>
+                <button type="submit" className="btn-primary" style={{ padding: "5px 11px", fontSize: 12 }} disabled={agentBusy}>
+                  {agentBusy ? "Building..." : "Build 3D"}
+                </button>
+              </form>
+
+              {agentBanner && (
+                <div className="agent-status-banner">
+                  <span><strong>Blender AI:</strong> {agentBanner}</span>
+                  <button type="button" onClick={() => setAgentBanner("")} aria-label="Dismiss message">
+                    <X size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Bottom Unreal/NVIDIA/AMD & Cannon-ES Telemetry Strip */}
+          {/* Slim Physics & Harness Telemetry Footer */}
           <footer className="plane-hud-bar">
             <span><strong>Engine:</strong> {physicsMetrics.engineBackend || "cannon-es 6-DOF"}</span>
             <span><strong>t:</strong> {physicsMetrics.simTime}s</span>
@@ -905,637 +976,637 @@ export function SimulationPlane({
             <span><strong>Particles:</strong> {physicsMetrics.particleCount}</span>
             <span><strong>Joints:</strong> {physicsMetrics.activeJoints}/{physicsMetrics.brokenJoints} brk</span>
             <span style={{ marginLeft: "auto" }}>
-              <strong>Cache:</strong> L1 {cacheStats.l1_hits || 0} / L2 {cacheStats.l2_hits || 0} ·{" "}
-              <strong>Audit:</strong> {auditStats.valid ? "Merkle OK" : "ERR"}
+              <strong>Cache:</strong> L1 {cacheStats.l1_hits || 0}/L2 {cacheStats.l2_hits || 0} · <strong>{auditStats.valid ? "Merkle OK" : "ERR"}</strong>
             </span>
           </footer>
         </section>
 
-        {/* Right 4-Tab Engineering Inspector */}
-        <aside className="plane-inspector" aria-label="Object, Physics, Sculta & Memory Inspector">
-          <div className="inspector-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={inspectorTab === "outliner"} className={inspectorTab === "outliner" ? "active" : ""} onClick={() => setInspectorTab("outliner")}>
-              Outliner
-            </button>
-            <button type="button" role="tab" aria-selected={inspectorTab === "physics"} className={inspectorTab === "physics" ? "active" : ""} onClick={() => setInspectorTab("physics")}>
-              Chaos/GPU
-            </button>
-            <button type="button" role="tab" aria-selected={inspectorTab === "sculta"} className={inspectorTab === "sculta" ? "active" : ""} onClick={() => setInspectorTab("sculta")}>
-              Sculta
-            </button>
-            <button type="button" role="tab" aria-selected={inspectorTab === "memory"} className={inspectorTab === "memory" ? "active" : ""} onClick={() => setInspectorTab("memory")}>
-              Memory
-            </button>
-          </div>
+        {/* Collapsible Right 4-Tab Engineering Inspector */}
+        {inspectorOpen && (
+          <aside className="plane-inspector" aria-label="Object, Physics, Sculta & Memory Inspector">
+            <div className="inspector-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={inspectorTab === "outliner"} className={inspectorTab === "outliner" ? "active" : ""} onClick={() => setInspectorTab("outliner")}>
+                Outliner
+              </button>
+              <button type="button" role="tab" aria-selected={inspectorTab === "physics"} className={inspectorTab === "physics" ? "active" : ""} onClick={() => setInspectorTab("physics")}>
+                Chaos/GPU
+              </button>
+              <button type="button" role="tab" aria-selected={inspectorTab === "sculta"} className={inspectorTab === "sculta" ? "active" : ""} onClick={() => setInspectorTab("sculta")}>
+                Sculta
+              </button>
+              <button type="button" role="tab" aria-selected={inspectorTab === "memory"} className={inspectorTab === "memory" ? "active" : ""} onClick={() => setInspectorTab("memory")}>
+                Memory
+              </button>
+            </div>
 
-          {inspectorTab === "outliner" && (
-            <div className="tab-content" role="tabpanel">
-              <div className="outliner-toolbar">
-                <strong>Scene Objects ({baseObjects.length})</strong>
-                <div className="outliner-btns">
-                  <button type="button" className="mini-btn" onClick={handleSnapToFloor} title="Drop Origin to Floor (Y=0)">
-                    <ArrowDownToLine size={13} />
-                  </button>
-                  <button type="button" className="mini-btn" onClick={handleDuplicateSelected} title="Duplicate Selected">
-                    <Copy size={13} />
-                  </button>
-                  <button type="button" className="mini-btn danger" onClick={handleDeleteSelected} title="Delete Selected">
-                    <Trash2 size={13} />
-                  </button>
+            {inspectorTab === "outliner" && (
+              <div className="tab-content" role="tabpanel">
+                <div className="outliner-toolbar">
+                  <strong>Scene Objects ({baseObjects.length})</strong>
+                  <div className="outliner-btns">
+                    <button type="button" className="mini-btn" onClick={handleSnapToFloor} title="Drop Origin to Floor (Y=0)">
+                      <ArrowDownToLine size={13} />
+                    </button>
+                    <button type="button" className="mini-btn" onClick={handleDuplicateSelected} title="Duplicate Selected">
+                      <Copy size={13} />
+                    </button>
+                    <button type="button" className="mini-btn danger" onClick={handleDeleteSelected} title="Delete Selected">
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="outliner-list">
-                {baseObjects.map((o) => (
-                  <div
-                    key={o.id}
-                    className={`outliner-item ${o.id === selectedId ? "selected" : ""}`}
-                    onClick={() => {
-                      setSelectedId(o.id);
-                      setViewMode("blender");
-                    }}
-                  >
-                    <div className="outliner-left">
-                      <span className="swatch" style={{ background: o.op === "cut" ? "#f59e0b" : o.color || "#64748b" }} />
-                      <span className="outliner-name">{o.name}</span>
-                    </div>
-                    <div className="outliner-ops">
-                      {o.modifiers?.arrayCount > 1 && <span className="badge-mini">x{o.modifiers.arrayCount}</span>}
-                      {o.modifiers?.radialCount > 1 && <span className="badge-mini">R{o.modifiers.radialCount}</span>}
-                      <button
-                        type="button"
-                        className="mini-chip"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          updateSelectedProp((el) => ({
-                            ...el,
-                            body_type: el.body_type === "static" ? "dynamic" : "static",
-                            is_static: el.body_type !== "static",
-                          }));
-                          setSelectedId(o.id);
-                        }}
-                        title="Toggle Static Anchor vs Dynamic RigidBody"
-                      >
-                        {o.body_type === "static" ? <Lock size={11} /> : <Unlock size={11} />}
-                      </button>
-                      <button
-                        type="button"
-                        className={`op-badge ${o.op === "cut" ? "cut" : ""}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          commitObjectChange((prev) =>
-                            prev.map((item) =>
-                              item.id === o.id ? { ...item, op: item.op === "cut" ? "solid" : "cut" } : item
-                            )
-                          );
-                        }}
-                      >
-                        {o.op === "cut" ? "CUT" : "SOL"}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {selectedObj && (
-                <div className="prop-editor">
-                  <h4>{selectedObj.name} — Transform &amp; BMesh</h4>
-                  <div className="prop-grid">
-                    {["X", "Y", "Z"].map((axis, idx) => {
-                      const center = ((selectedObj.min_xyz[idx] + selectedObj.max_xyz[idx]) * 0.5).toFixed(2);
-                      const size = (selectedObj.max_xyz[idx] - selectedObj.min_xyz[idx]).toFixed(2);
-                      return (
-                        <div key={axis} className="prop-row">
-                          <span className="axis-tag">{axis}</span>
-                          <label>
-                            Pos
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={center}
-                              onChange={(e) => handleUpdateNumericBound(idx, "center", e.target.value)}
-                            />
-                          </label>
-                          <label>
-                            Size
-                            <input
-                              type="number"
-                              step="0.1"
-                              min="0.05"
-                              value={size}
-                              onChange={(e) => handleUpdateNumericBound(idx, "size", e.target.value)}
-                            />
-                          </label>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="mod-card">
-                    <h5>Material &amp; Blender Modifiers Stack</h5>
-                    <div className="mod-row">
-                      <label>
-                        Material (PBR Clearcoat + Physics Density)
-                        <select
-                          value={selectedObj.material_type || "steel"}
-                          onChange={(e) => {
-                            const mat = MATERIAL_PRESETS[e.target.value];
+                <div className="outliner-list">
+                  {baseObjects.map((o) => (
+                    <div
+                      key={o.id}
+                      className={`outliner-item ${o.id === selectedId ? "selected" : ""}`}
+                      onClick={() => {
+                        setSelectedId(o.id);
+                        setViewMode("blender");
+                      }}
+                    >
+                      <div className="outliner-left">
+                        <span className="swatch" style={{ background: o.op === "cut" ? "#f59e0b" : o.color || "#64748b" }} />
+                        <span className="outliner-name">{o.name}</span>
+                      </div>
+                      <div className="outliner-ops">
+                        {o.modifiers?.arrayCount > 1 && <span className="badge-mini">x{o.modifiers.arrayCount}</span>}
+                        {o.modifiers?.radialCount > 1 && <span className="badge-mini">R{o.modifiers.radialCount}</span>}
+                        <button
+                          type="button"
+                          className="mini-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             updateSelectedProp((el) => ({
                               ...el,
-                              material_type: e.target.value,
-                              density_kg_m3: mat.density,
-                              yield_mpa: mat.yieldMpa,
-                              color: mat.color,
-                              restitution: mat.restitution,
-                              friction: mat.friction,
+                              body_type: el.body_type === "static" ? "dynamic" : "static",
+                              is_static: el.body_type !== "static",
                             }));
+                            setSelectedId(o.id);
+                          }}
+                          title="Toggle Static Anchor vs Dynamic RigidBody"
+                        >
+                          {o.body_type === "static" ? <Lock size={11} /> : <Unlock size={11} />}
+                        </button>
+                        <button
+                          type="button"
+                          className={`op-badge ${o.op === "cut" ? "cut" : ""}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commitObjectChange((prev) =>
+                              prev.map((item) =>
+                                item.id === o.id ? { ...item, op: item.op === "cut" ? "solid" : "cut" } : item
+                              )
+                            );
                           }}
                         >
-                          {Object.entries(MATERIAL_PRESETS).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v.label} ({v.density} kg/m³)
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                          {o.op === "cut" ? "CUT" : "SOL"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {selectedObj && (
+                  <div className="prop-editor">
+                    <h4>{selectedObj.name}</h4>
+                    <div className="prop-grid">
+                      {["X", "Y", "Z"].map((axis, idx) => {
+                        const center = ((selectedObj.min_xyz[idx] + selectedObj.max_xyz[idx]) * 0.5).toFixed(2);
+                        const size = (selectedObj.max_xyz[idx] - selectedObj.min_xyz[idx]).toFixed(2);
+                        return (
+                          <div key={axis} className="prop-row">
+                            <span className="axis-tag">{axis}</span>
+                            <label>
+                              Pos
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={center}
+                                onChange={(e) => handleUpdateNumericBound(idx, "center", e.target.value)}
+                              />
+                            </label>
+                            <label>
+                              Size
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0.05"
+                                value={size}
+                                onChange={(e) => handleUpdateNumericBound(idx, "size", e.target.value)}
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
                     </div>
 
-                    <div className="mod-two-col">
-                      <label>
-                        Array Count
-                        <input
-                          type="number"
-                          min="1"
-                          max="6"
-                          value={selectedObj.modifiers?.arrayCount || 1}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, arrayCount: Number(e.target.value) || 1 },
-                            }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        Radial Pattern
-                        <input
-                          type="number"
-                          min="1"
-                          max="12"
-                          value={selectedObj.modifiers?.radialCount || 1}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, radialCount: Number(e.target.value) || 1 },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
+                    <div className="mod-card">
+                      <h5>RigidBody Physics Component (cannon-es 6-DOF)</h5>
+                      <div className="mod-two-col">
+                        <label>
+                          Body Mode
+                          <select
+                            value={selectedObj.body_type || "dynamic"}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                body_type: e.target.value,
+                                is_static: e.target.value === "static",
+                              }))
+                            }
+                          >
+                            <option value="dynamic">Dynamic (Simulated)</option>
+                            <option value="static">Static (Anchored)</option>
+                          </select>
+                        </label>
+                        <label>
+                          Mass Override (kg)
+                          <input
+                            type="number"
+                            min="1"
+                            step="10"
+                            placeholder="Auto (density)"
+                            value={selectedObj.mass_kg ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value === "" ? undefined : Math.max(1, Number(e.target.value));
+                              updateSelectedProp((el) => ({ ...el, mass_kg: val }));
+                            }}
+                          />
+                        </label>
+                      </div>
 
-                    <div className="mod-two-col">
-                      <label>
-                        Mirror Axis
-                        <select
-                          value={selectedObj.modifiers?.mirrorAxis || ""}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, mirrorAxis: e.target.value },
-                            }))
-                          }
-                        >
-                          <option value="">None</option>
-                          <option value="x">Mirror X</option>
-                          <option value="z">Mirror Z</option>
-                        </select>
-                      </label>
-                      <label>
-                        Bevel ({Number(selectedObj.modifiers?.bevel || 0).toFixed(2)}m)
-                        <input
-                          type="range"
-                          min="0"
-                          max="0.1"
-                          step="0.01"
-                          value={selectedObj.modifiers?.bevel || 0}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, bevel: parseFloat(e.target.value) },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
+                      <div className="mod-two-col">
+                        <label>
+                          Restitution ({Number(selectedObj.restitution ?? 0.25).toFixed(2)})
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={selectedObj.restitution ?? 0.25}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({ ...el, restitution: parseFloat(e.target.value) }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          Friction ({Number(selectedObj.friction ?? 0.5).toFixed(2)})
+                          <input
+                            type="range"
+                            min="0"
+                            max="1.2"
+                            step="0.05"
+                            value={selectedObj.friction ?? 0.5}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({ ...el, friction: parseFloat(e.target.value) }))
+                            }
+                          />
+                        </label>
+                      </div>
 
-                    <div className="mod-two-col">
-                      <label>
-                        Taper ({Number(selectedObj.modifiers?.taper || 0).toFixed(2)})
-                        <input
-                          type="range"
-                          min="-0.5"
-                          max="0.6"
-                          step="0.05"
-                          value={selectedObj.modifiers?.taper || 0}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, taper: parseFloat(e.target.value) },
-                            }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        Twist ({Number(selectedObj.modifiers?.twistDeg || 0).toFixed(0)}°)
-                        <input
-                          type="range"
-                          min="-180"
-                          max="180"
-                          step="10"
-                          value={selectedObj.modifiers?.twistDeg || 0}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              modifiers: { ...el.modifiers, twistDeg: parseFloat(e.target.value) },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Per-Object Cannon-ES RigidBody Physics Component */}
-                  <div className="mod-card">
-                    <h5>RigidBody Physics Component (cannon-es 6-DOF)</h5>
-                    <div className="mod-two-col">
-                      <label>
-                        Body Mode
-                        <select
-                          value={selectedObj.body_type || "dynamic"}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({
-                              ...el,
-                              body_type: e.target.value,
-                              is_static: e.target.value === "static",
-                            }))
-                          }
-                        >
-                          <option value="dynamic">Dynamic (Simulated)</option>
-                          <option value="static">Static (Anchored)</option>
-                        </select>
-                      </label>
-                      <label>
-                        Mass Override (kg)
-                        <input
-                          type="number"
-                          min="1"
-                          step="10"
-                          placeholder="Auto (density)"
-                          value={selectedObj.mass_kg ?? ""}
-                          onChange={(e) => {
-                            const val = e.target.value === "" ? undefined : Math.max(1, Number(e.target.value));
-                            updateSelectedProp((el) => ({ ...el, mass_kg: val }));
-                          }}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="mod-two-col">
-                      <label>
-                        Restitution ({Number(selectedObj.restitution ?? 0.25).toFixed(2)})
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={selectedObj.restitution ?? 0.25}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({ ...el, restitution: parseFloat(e.target.value) }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        Friction ({Number(selectedObj.friction ?? 0.5).toFixed(2)})
-                        <input
-                          type="range"
-                          min="0"
-                          max="1.2"
-                          step="0.05"
-                          value={selectedObj.friction ?? 0.5}
-                          onChange={(e) =>
-                            updateSelectedProp((el) => ({ ...el, friction: parseFloat(e.target.value) }))
-                          }
-                        />
-                      </label>
-                    </div>
-
-                    <div className="sculta-actions" style={{ marginTop: 8, marginBottom: 0 }}>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        style={{ padding: "5px 9px", fontSize: 11.5 }}
-                        onClick={() => {
-                          updateSelectedProp((el) => ({
-                            ...el,
-                            body_type: "dynamic",
-                            is_static: false,
-                            min_xyz: [el.min_xyz[0], el.min_xyz[1] + 2.8, el.min_xyz[2]],
-                            max_xyz: [el.max_xyz[0], el.max_xyz[1] + 2.8, el.max_xyz[2]],
-                          }));
-                          setPhysicsPlaying(true);
-                        }}
-                      >
-                        Drop +2.8m
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        style={{ padding: "5px 9px", fontSize: 11.5 }}
-                        onClick={() => {
-                          setPhysicsPlaying(true);
-                          if (selectedObj.body_type === "static") {
+                      <div className="sculta-actions" style={{ marginTop: 8, marginBottom: 0 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: "5px 9px", fontSize: 11.5 }}
+                          onClick={() => {
                             updateSelectedProp((el) => ({
                               ...el,
                               body_type: "dynamic",
                               is_static: false,
-                              initialVelocity: [5.0, 4.0, 1.2],
+                              min_xyz: [el.min_xyz[0], el.min_xyz[1] + 2.8, el.min_xyz[2]],
+                              max_xyz: [el.max_xyz[0], el.max_xyz[1] + 2.8, el.max_xyz[2]],
                             }));
-                          } else {
-                            setPhysicsActionSignal({
-                              type: "poke",
-                              id: selectedObj.id,
-                              velocityKick: [5.5, 4.2, (Math.random() - 0.5) * 3.0],
-                              nonce: Date.now(),
-                            });
-                          }
-                        }}
-                      >
-                        <Zap size={12} /> Impulse Kick
-                      </button>
+                            setPhysicsPlaying(true);
+                          }}
+                        >
+                          Drop +2.8m
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{ padding: "5px 9px", fontSize: 11.5 }}
+                          onClick={() => {
+                            setPhysicsPlaying(true);
+                            if (selectedObj.body_type === "static") {
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                body_type: "dynamic",
+                                is_static: false,
+                                initialVelocity: [5.0, 4.0, 1.2],
+                              }));
+                            } else {
+                              setPhysicsActionSignal({
+                                type: "poke",
+                                id: selectedObj.id,
+                                velocityKick: [5.5, 4.2, (Math.random() - 0.5) * 3.0],
+                                nonce: Date.now(),
+                              });
+                            }
+                          }}
+                        >
+                          <Zap size={12} /> Impulse Kick
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
-          {inspectorTab === "physics" && (
-            <div className="tab-content" role="tabpanel">
-              <div className="sculta-header">
-                <h3>Unreal / NVIDIA / AMD Engine</h3>
-                <span className="pill">{SOLVER_PROFILES[solverProfile]?.badge}</span>
-              </div>
+                    <div className="mod-card">
+                      <h5>Material &amp; Blender Modifiers Stack</h5>
+                      <div className="mod-row">
+                        <label>
+                          Material
+                          <select
+                            value={selectedObj.material_type || "steel"}
+                            onChange={(e) => {
+                              const mat = MATERIAL_PRESETS[e.target.value];
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                material_type: e.target.value,
+                                density_kg_m3: mat.density,
+                                yield_mpa: mat.yieldMpa,
+                                color: mat.color,
+                                restitution: mat.restitution,
+                                friction: mat.friction,
+                              }));
+                            }}
+                          >
+                            {Object.entries(MATERIAL_PRESETS).map(([k, v]) => (
+                              <option key={k} value={k}>
+                                {v.label} ({v.density} kg/m³)
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
 
-              <div className="env-preset-grid" style={{ marginBottom: 8 }}>
-                {Object.values(SOLVER_PROFILES).map((prof) => (
-                  <button
-                    key={prof.key}
-                    type="button"
-                    className={`env-chip ${solverProfile === prof.key ? "active" : ""}`}
-                    onClick={() => handleSelectSolverProfile(prof.key)}
-                  >
-                    {prof.badge}
-                  </button>
-                ))}
-              </div>
-              <p className="subtitle" style={{ marginBottom: 8 }}>
-                {SOLVER_PROFILES[solverProfile]?.desc}
-              </p>
+                      <div className="mod-two-col">
+                        <label>
+                          Array Count
+                          <input
+                            type="number"
+                            min="1"
+                            max="6"
+                            value={selectedObj.modifiers?.arrayCount || 1}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, arrayCount: Number(e.target.value) || 1 },
+                              }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          Radial Pattern
+                          <input
+                            type="number"
+                            min="1"
+                            max="12"
+                            value={selectedObj.modifiers?.radialCount || 1}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, radialCount: Number(e.target.value) || 1 },
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
 
-              <div className="mod-card">
-                <h5>NVIDIA DLSS Scale &amp; AMD FidelityFX RCAS Shader</h5>
-                <div className="slider-row">
-                  <span>NVIDIA DLSS Render Scale ({Number(dlssScale).toFixed(2)}x)</span>
-                  <input type="range" min="0.55" max="1.0" step="0.05" value={dlssScale} onChange={(e) => setDlssScale(parseFloat(e.target.value))} />
-                </div>
-                <div className="slider-row">
-                  <span>AMD FidelityFX RCAS Sharpness ({Number(amdCasSharpness).toFixed(2)})</span>
-                  <input type="range" min="0" max="1.0" step="0.05" value={amdCasSharpness} onChange={(e) => setAmdCasSharpness(parseFloat(e.target.value))} />
-                </div>
-                <div className="slider-row">
-                  <span>Section Slice Y Plane ({sliceY.toFixed(1)} m)</span>
-                  <input type="range" min="1.0" max="6.5" step="0.2" value={sliceY} onChange={(e) => setSliceY(parseFloat(e.target.value))} />
-                </div>
-                <label className="control-inline">
-                  <input type="checkbox" checked={showForceVectors} onChange={(e) => setShowForceVectors(e.target.checked)} />
-                  <span>Show Live Force Vector Arrows</span>
-                </label>
-              </div>
+                      <div className="mod-two-col">
+                        <label>
+                          Mirror Axis
+                          <select
+                            value={selectedObj.modifiers?.mirrorAxis || ""}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, mirrorAxis: e.target.value },
+                              }))
+                            }
+                          >
+                            <option value="">None</option>
+                            <option value="x">Mirror X</option>
+                            <option value="z">Mirror Z</option>
+                          </select>
+                        </label>
+                        <label>
+                          Bevel ({Number(selectedObj.modifiers?.bevel || 0).toFixed(2)}m)
+                          <input
+                            type="range"
+                            min="0"
+                            max="0.1"
+                            step="0.01"
+                            value={selectedObj.modifiers?.bevel || 0}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, bevel: parseFloat(e.target.value) },
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
 
-              <div className="mod-card">
-                <h5>Any-Environment Force Presets</h5>
-                <div className="env-preset-grid" style={{ marginBottom: 8 }}>
-                  {Object.values(PHYSICS_ENVIRONMENTS).map((env) => (
-                    <button
-                      key={env.key}
-                      type="button"
-                      className={`env-chip ${envKey === env.key ? "active" : ""}`}
-                      onClick={() => handleSelectEnvPreset(env.key)}
-                    >
-                      {env.shortLabel}
-                    </button>
-                  ))}
-                </div>
-                <div className="slider-row">
-                  <span>Gravity Y ({customEnv.gravityY} m/s²)</span>
-                  <input
-                    type="range"
-                    min="-20"
-                    max="2"
-                    step="0.2"
-                    value={customEnv.gravityY}
-                    onChange={(e) => {
-                      setEnvKey("custom");
-                      setCustomEnv((p) => ({ ...p, gravityY: parseFloat(e.target.value) }));
-                    }}
-                  />
-                </div>
-                <div className="slider-row">
-                  <span>Wind Velocity X ({customEnv.windX} m/s)</span>
-                  <input
-                    type="range"
-                    min="-35"
-                    max="35"
-                    step="1"
-                    value={customEnv.windX}
-                    onChange={(e) => {
-                      setEnvKey("custom");
-                      setCustomEnv((p) => ({ ...p, windX: parseFloat(e.target.value) }));
-                    }}
-                  />
-                </div>
-                <div className="slider-row">
-                  <span>Flood Water Y ({customEnv.waterLevel <= -5 ? "Dry" : `${customEnv.waterLevel} m`})</span>
-                  <input
-                    type="range"
-                    min="-5"
-                    max="4.5"
-                    step="0.2"
-                    value={Math.max(-5, customEnv.waterLevel)}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value);
-                      setEnvKey("custom");
-                      setCustomEnv((p) => ({ ...p, waterLevel: val <= -4.5 ? -100 : val }));
-                    }}
-                  />
-                </div>
-                <div className="slider-row">
-                  <span>Seismic ASCE 7 ({customEnv.seismicG} g)</span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1.2"
-                    step="0.05"
-                    value={customEnv.seismicG}
-                    onChange={(e) => {
-                      setEnvKey("custom");
-                      setCustomEnv((p) => ({ ...p, seismicG: parseFloat(e.target.value) }));
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="sculta-actions">
-                <button type="button" className="btn-primary" onClick={handleVerifyPhysicsServer} disabled={serverPhysicsBusy}>
-                  <Waves size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  {serverPhysicsBusy ? "Simulating..." : "Run 120-Step Solver Audit"}
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("pendulum")}>
-                  Pendulum Demo
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("stack")}>
-                  Stack Collapse
-                </button>
-              </div>
-
-              {serverPhysicsReport && (
-                <div className="detail-card">
-                  <h4>Deterministic Solver Report ({serverPhysicsReport.solver_profile || solverProfile})</h4>
-                  <p style={{ margin: "4px 0", fontSize: 12 }}>
-                    Time: <strong>{serverPhysicsReport.sim_time_sec}s</strong> · Culled Pairs:{" "}
-                    <strong>{serverPhysicsReport.broadphase_culled_pairs ?? 0}</strong> · Max Bearing:{" "}
-                    <strong>{serverPhysicsReport.max_bearing_pressure_kpa} kPa</strong>
-                  </p>
-                  <pre className="json-pre">{JSON.stringify(serverPhysicsReport.bodies?.slice(0, 5), null, 2)}</pre>
-                </div>
-              )}
-            </div>
-          )}
-
-          {inspectorTab === "sculta" && (
-            <div className="tab-content" role="tabpanel">
-              <div className="sculta-header">
-                <h3>Sculta-Pipe Z-Up Code</h3>
-                <span className="pill">{scultaVersion}</span>
-              </div>
-
-              <textarea
-                className="sculta-textarea"
-                value={scultaCode}
-                onChange={(e) => setScultaCode(e.target.value)}
-                rows={11}
-                spellCheck={false}
-                aria-label="Sculta-Pipe Z-up script editor"
-              />
-
-              <div className="sculta-actions">
-                <button type="button" className="btn-primary" onClick={handleRunScultaCompile} disabled={scultaBusy}>
-                  {scultaBusy ? "Compiling..." : "Compile & Verify (--strict)"}
-                </button>
-                {scultaResult?.urls && (
-                  <div className="export-links">
-                    {scultaResult.urls.glb && (
-                      <a className="export-chip" href={scultaResult.urls.glb} download>
-                        <Download size={12} /> .GLB
-                      </a>
-                    )}
-                    {scultaResult.urls.step && (
-                      <a className="export-chip" href={scultaResult.urls.step} download>
-                        <Download size={12} /> .STEP
-                      </a>
-                    )}
-                    {scultaResult.urls.svg && (
-                      <a className="export-chip" href={scultaResult.urls.svg} download>
-                        <Download size={12} /> .SVG
-                      </a>
-                    )}
+                      <div className="mod-two-col">
+                        <label>
+                          Taper ({Number(selectedObj.modifiers?.taper || 0).toFixed(2)})
+                          <input
+                            type="range"
+                            min="-0.5"
+                            max="0.6"
+                            step="0.05"
+                            value={selectedObj.modifiers?.taper || 0}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, taper: parseFloat(e.target.value) },
+                              }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          Twist ({Number(selectedObj.modifiers?.twistDeg || 0).toFixed(0)}°)
+                          <input
+                            type="range"
+                            min="-180"
+                            max="180"
+                            step="10"
+                            value={selectedObj.modifiers?.twistDeg || 0}
+                            onChange={(e) =>
+                              updateSelectedProp((el) => ({
+                                ...el,
+                                modifiers: { ...el.modifiers, twistDeg: parseFloat(e.target.value) },
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
+            )}
 
-              {scultaError && <div className="error-box">{scultaError}</div>}
-
-              {scultaResult && (
-                <div className="detail-card">
-                  <h4>Sculta Diagnostics</h4>
-                  {scultaResult.urls?.preview_png && (
-                    <img
-                      src={scultaResult.urls.preview_png}
-                      alt="Sculta 4-view orthographic engineering blueprint preview"
-                      className="sculta-preview-img"
-                    />
-                  )}
-                  <pre className="json-pre">
-                    {JSON.stringify(
-                      {
-                        ok: scultaResult.ok,
-                        watertight: scultaResult.diagnostics?.all_watertight,
-                        parts: scultaResult.diagnostics?.parts?.length || 0,
-                        artifacts: scultaResult.artifacts,
-                      },
-                      null,
-                      2
-                    )}
-                  </pre>
+            {inspectorTab === "physics" && (
+              <div className="tab-content" role="tabpanel">
+                <div className="sculta-header">
+                  <h3>Unreal / NVIDIA / AMD Engine</h3>
+                  <span className="pill">{SOLVER_PROFILES[solverProfile]?.badge}</span>
                 </div>
-              )}
-            </div>
-          )}
 
-          {inspectorTab === "memory" && (
-            <div className="tab-content" role="tabpanel">
-              <form className="search-bar" onSubmit={handleGraphSearch}>
-                <input
-                  type="text"
-                  value={queryText}
-                  onChange={(e) => setQueryText(e.target.value)}
-                  placeholder="Query Graph Memory (e.g. duct clearance, ASHRAE, 145 GPM)"
-                />
-                <button type="submit">
-                  <Search size={14} /> Query
-                </button>
-              </form>
-
-              {selectedMeta && (
-                <div className="detail-card">
-                  <h4>Picked Scene Object</h4>
-                  <pre className="json-pre">{JSON.stringify(selectedMeta.payload || selectedMeta, null, 2)}</pre>
+                <div className="env-preset-grid" style={{ marginBottom: 8 }}>
+                  {Object.values(SOLVER_PROFILES).map((prof) => (
+                    <button
+                      key={prof.key}
+                      type="button"
+                      className={`env-chip ${solverProfile === prof.key ? "active" : ""}`}
+                      onClick={() => handleSelectSolverProfile(prof.key)}
+                    >
+                      {prof.badge}
+                    </button>
+                  ))}
                 </div>
-              )}
+                <p className="subtitle" style={{ marginBottom: 8 }}>
+                  {SOLVER_PROFILES[solverProfile]?.desc}
+                </p>
 
-              <div className="detail-card">
-                <h4>InsightForge &amp; Bitemporal Graph Output</h4>
-                <pre className="json-pre">{queryOutput}</pre>
-              </div>
+                <div className="mod-card">
+                  <h5>NVIDIA DLSS Scale &amp; AMD FidelityFX RCAS Shader</h5>
+                  <div className="slider-row">
+                    <span>NVIDIA DLSS Render Scale ({Number(dlssScale).toFixed(2)}x)</span>
+                    <input type="range" min="0.55" max="1.0" step="0.05" value={dlssScale} onChange={(e) => setDlssScale(parseFloat(e.target.value))} />
+                  </div>
+                  <div className="slider-row">
+                    <span>AMD FidelityFX RCAS Sharpness ({Number(amdCasSharpness).toFixed(2)})</span>
+                    <input type="range" min="0" max="1.0" step="0.05" value={amdCasSharpness} onChange={(e) => setAmdCasSharpness(parseFloat(e.target.value))} />
+                  </div>
+                  <div className="slider-row">
+                    <span>Section Slice Y Plane ({sliceY.toFixed(1)} m)</span>
+                    <input type="range" min="1.0" max="6.5" step="0.2" value={sliceY} onChange={(e) => setSliceY(parseFloat(e.target.value))} />
+                  </div>
+                  <label className="control-inline">
+                    <input type="checkbox" checked={showForceVectors} onChange={(e) => setShowForceVectors(e.target.checked)} />
+                    <span>Show Live Force Vector Arrows</span>
+                  </label>
+                </div>
 
-              {agentLog.length > 0 && (
-                <div className="detail-card">
-                  <h4>AI Co-Pilot Build Log</h4>
-                  <ul className="clash-list">
-                    {agentLog.map((entry, idx) => (
-                      <li key={idx} className="agent-log-item">
-                        <strong>{entry.prompt}</strong>
-                        <span className="agent-log-meta">
-                          Added: {entry.added.join(", ") || "updated scene"}
-                        </span>
-                      </li>
+                <div className="mod-card">
+                  <h5>Any-Environment Force Presets</h5>
+                  <div className="env-preset-grid" style={{ marginBottom: 8 }}>
+                    {Object.values(PHYSICS_ENVIRONMENTS).map((env) => (
+                      <button
+                        key={env.key}
+                        type="button"
+                        className={`env-chip ${envKey === env.key ? "active" : ""}`}
+                        onClick={() => handleSelectEnvPreset(env.key)}
+                      >
+                        {env.shortLabel}
+                      </button>
                     ))}
-                  </ul>
+                  </div>
+                  <div className="slider-row">
+                    <span>Gravity Y ({customEnv.gravityY} m/s²)</span>
+                    <input
+                      type="range"
+                      min="-20"
+                      max="2"
+                      step="0.2"
+                      value={customEnv.gravityY}
+                      onChange={(e) => {
+                        setEnvKey("custom");
+                        setCustomEnv((p) => ({ ...p, gravityY: parseFloat(e.target.value) }));
+                      }}
+                    />
+                  </div>
+                  <div className="slider-row">
+                    <span>Wind Velocity X ({customEnv.windX} m/s)</span>
+                    <input
+                      type="range"
+                      min="-35"
+                      max="35"
+                      step="1"
+                      value={customEnv.windX}
+                      onChange={(e) => {
+                        setEnvKey("custom");
+                        setCustomEnv((p) => ({ ...p, windX: parseFloat(e.target.value) }));
+                      }}
+                    />
+                  </div>
+                  <div className="slider-row">
+                    <span>Flood Water Y ({customEnv.waterLevel <= -5 ? "Dry" : `${customEnv.waterLevel} m`})</span>
+                    <input
+                      type="range"
+                      min="-5"
+                      max="4.5"
+                      step="0.2"
+                      value={Math.max(-5, customEnv.waterLevel)}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        setEnvKey("custom");
+                        setCustomEnv((p) => ({ ...p, waterLevel: val <= -4.5 ? -100 : val }));
+                      }}
+                    />
+                  </div>
+                  <div className="slider-row">
+                    <span>Seismic ASCE 7 ({customEnv.seismicG} g)</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1.2"
+                      step="0.05"
+                      value={customEnv.seismicG}
+                      onChange={(e) => {
+                        setEnvKey("custom");
+                        setCustomEnv((p) => ({ ...p, seismicG: parseFloat(e.target.value) }));
+                      }}
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
-        </aside>
+
+                <div className="sculta-actions">
+                  <button type="button" className="btn-primary" onClick={handleVerifyPhysicsServer} disabled={serverPhysicsBusy}>
+                    <Waves size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                    {serverPhysicsBusy ? "Simulating..." : "Run 120-Step Solver Audit"}
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("pendulum")}>
+                    Pendulum Demo
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => loadDisciplineScene("stack")}>
+                    Stack Collapse
+                  </button>
+                </div>
+
+                {serverPhysicsReport && (
+                  <div className="detail-card">
+                    <h4>Deterministic Solver Report ({serverPhysicsReport.solver_profile || solverProfile})</h4>
+                    <p style={{ margin: "4px 0", fontSize: 12 }}>
+                      Time: <strong>{serverPhysicsReport.sim_time_sec}s</strong> · Culled Pairs:{" "}
+                      <strong>{serverPhysicsReport.broadphase_culled_pairs ?? 0}</strong> · Max Bearing:{" "}
+                      <strong>{serverPhysicsReport.max_bearing_pressure_kpa} kPa</strong>
+                    </p>
+                    <pre className="json-pre">{JSON.stringify(serverPhysicsReport.bodies?.slice(0, 5), null, 2)}</pre>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {inspectorTab === "sculta" && (
+              <div className="tab-content" role="tabpanel">
+                <div className="sculta-header">
+                  <h3>Sculta-Pipe Z-Up Code</h3>
+                  <span className="pill">{scultaVersion}</span>
+                </div>
+
+                <textarea
+                  className="sculta-textarea"
+                  value={scultaCode}
+                  onChange={(e) => setScultaCode(e.target.value)}
+                  rows={11}
+                  spellCheck={false}
+                  aria-label="Sculta-Pipe Z-up script editor"
+                />
+
+                <div className="sculta-actions">
+                  <button type="button" className="btn-primary" onClick={handleRunScultaCompile} disabled={scultaBusy}>
+                    {scultaBusy ? "Compiling..." : "Compile & Verify (--strict)"}
+                  </button>
+                  {scultaResult?.urls && (
+                    <div className="export-links">
+                      {scultaResult.urls.glb && (
+                        <a className="export-chip" href={scultaResult.urls.glb} download>
+                          <Download size={12} /> .GLB
+                        </a>
+                      )}
+                      {scultaResult.urls.step && (
+                        <a className="export-chip" href={scultaResult.urls.step} download>
+                          <Download size={12} /> .STEP
+                        </a>
+                      )}
+                      {scultaResult.urls.svg && (
+                        <a className="export-chip" href={scultaResult.urls.svg} download>
+                          <Download size={12} /> .SVG
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {scultaError && <div className="error-box">{scultaError}</div>}
+
+                {scultaResult && (
+                  <div className="detail-card">
+                    <h4>Sculta Diagnostics</h4>
+                    {scultaResult.urls?.preview_png && (
+                      <img
+                        src={scultaResult.urls.preview_png}
+                        alt="Sculta 4-view orthographic engineering blueprint preview"
+                        className="sculta-preview-img"
+                      />
+                    )}
+                    <pre className="json-pre">
+                      {JSON.stringify(
+                        {
+                          ok: scultaResult.ok,
+                          watertight: scultaResult.diagnostics?.all_watertight,
+                          parts: scultaResult.diagnostics?.parts?.length || 0,
+                          artifacts: scultaResult.artifacts,
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {inspectorTab === "memory" && (
+              <div className="tab-content" role="tabpanel">
+                <form className="search-bar" onSubmit={handleGraphSearch}>
+                  <input
+                    type="text"
+                    value={queryText}
+                    onChange={(e) => setQueryText(e.target.value)}
+                    placeholder="Query Graph Memory (e.g. duct clearance, ASHRAE, 145 GPM)"
+                  />
+                  <button type="submit">
+                    <Search size={14} /> Query
+                  </button>
+                </form>
+
+                {selectedMeta && (
+                  <div className="detail-card">
+                    <h4>Picked Scene Object</h4>
+                    <pre className="json-pre">{JSON.stringify(selectedMeta.payload || selectedMeta, null, 2)}</pre>
+                  </div>
+                )}
+
+                <div className="detail-card">
+                  <h4>InsightForge &amp; Bitemporal Graph Output</h4>
+                  <pre className="json-pre">{queryOutput}</pre>
+                </div>
+
+                {agentLog.length > 0 && (
+                  <div className="detail-card">
+                    <h4>AI Co-Pilot Build Log</h4>
+                    <ul className="clash-list">
+                      {agentLog.map((entry, idx) => (
+                        <li key={idx} className="agent-log-item">
+                          <strong>{entry.prompt}</strong>
+                          <span className="agent-log-meta">
+                            Added: {entry.added.join(", ") || "updated scene"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        )}
       </main>
     </div>
   );
