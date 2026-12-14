@@ -38,6 +38,7 @@ import {
   Trash2,
   Undo2,
   Unlock,
+  Upload,
   Waves,
   X,
   Zap,
@@ -57,6 +58,10 @@ import {
   normalizeBlenderObject,
 } from "../sim3d/BlenderKernel.js";
 import { PHYSICS_ENVIRONMENTS, SOLVER_PROFILES } from "../sim3d/UnrealChaosEngine.js";
+import {
+  KAGGLE_RL_CHECKPOINT_META,
+  computeCadRlRewardJS,
+} from "../sim3d/cadUnderstanding.js";
 import { GEMINI_AGENT_MODELS } from "../sim3d/geminiAgentEngine.js";
 import { DISCIPLINE_SANDBOX_OBJECTS, objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
 
@@ -203,6 +208,9 @@ export function SimulationPlane({
   const [modelMemoryStats, setModelMemoryStats] = useState(() => client.getModelMemorySnapshot());
   const [vectorRecallHits, setVectorRecallHits] = useState([]);
   const [lastAgentRequest, setLastAgentRequest] = useState(null);
+  const [rlPolicyStatus, setRlPolicyStatus] = useState(KAGGLE_RL_CHECKPOINT_META);
+  const [rlLastOptimization, setRlLastOptimization] = useState(null);
+  const [cadUploadInfo, setCadUploadInfo] = useState(null);
 
   useEffect(() => {
     client.fetchScultaTemplates().then((tplRes) => {
@@ -213,11 +221,15 @@ export function SimulationPlane({
       if (status?.server_key_configured) setServerGeminiConfigured(true);
       if (status?.redis_api_cache) setApiCacheStats(status.redis_api_cache);
       if (status?.models_memory) setModelMemoryStats(status.models_memory);
+      if (status?.rl_policy) setRlPolicyStatus(status.rl_policy);
     });
     client.fetchModelMemoryStats().then((mem) => {
       if (mem?.redis_api_cache) setApiCacheStats(mem.redis_api_cache);
       if (mem?.vector_db) setModelMemoryStats(mem.vector_db);
     });
+    client._getJson("/api/rl/status").then((rlRes) => {
+      if (rlRes?.policy) setRlPolicyStatus(rlRes.policy);
+    }).catch(() => {});
   }, [client]);
 
   const activeEnvConfig = useMemo(() => {
@@ -578,6 +590,18 @@ export function SimulationPlane({
       if (res.models_memory) setModelMemoryStats(res.models_memory);
       else setModelMemoryStats(client.getModelMemorySnapshot());
       setVectorRecallHits(Array.isArray(res.vector_recall) ? res.vector_recall : []);
+      if (res.rl_reward) {
+        setRlLastOptimization({
+          recommended_action: "gemini_agent_solve",
+          baseline_reward: res.rl_reward.reward,
+          optimized_reward: res.rl_reward.reward,
+          reward_gain: 0,
+          hard_gate_g: res.rl_reward.hard_gate_g,
+          clash_free: res.rl_reward.clash_free,
+          physics_stable: res.rl_reward.physics_stable,
+          candidates: [],
+        });
+      }
       if (res.environment && res.environment !== envKey && envKey !== "custom") {
         handleSelectEnvPreset(res.environment);
       }
@@ -615,6 +639,110 @@ export function SimulationPlane({
     }
   };
 
+  const handleRunRlOptimize = async () => {
+    if (agentBusy) return;
+    setAgentBusy(true);
+    setScultaError("");
+    try {
+      const envName = envKey === "custom" ? "earth" : envKey;
+      const before = computeCadRlRewardJS(expandedObjects, { environment: envName, scultaCode });
+      const res = await client.runRlGrpoOptimize({
+        elements: expandedObjects,
+        environment: envName,
+        prompt: agentPrompt || `Optimize ${expandedObjects.length} objects`,
+        modelApi: geminiModel,
+      });
+      if (Array.isArray(res.optimized_objects) && res.optimized_objects.length > 0) {
+        const next = res.optimized_objects.map(normalizeBlenderObject);
+        setUndoStack((u) => [...u.slice(-29), baseObjects]);
+        setRedoStack([]);
+        setBaseObjects(next);
+        if (res.sculta_code) setScultaCode(res.sculta_code);
+        if (res.clash_report) setClashReport(res.clash_report);
+        else await syncAfterModelChange(next, "GRPO RL Optimized");
+      }
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      else setApiCacheStats(client.getApiCacheSnapshot());
+      setRlLastOptimization({
+        ...res,
+        baseline_reward: res.baseline_reward ?? before.reward,
+        optimized_reward: res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward,
+      });
+      setInspectorTab("agent");
+      setInspectorOpen(true);
+      setAgentBanner(
+        `GRPO RL Policy executed '${res.recommended_action}' (reward ${res.baseline_reward ?? before.reward} -> ${res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward}).`
+      );
+    } catch (err) {
+      setScultaError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleUploadCadFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAgentBusy(true);
+    setScultaError("");
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "";
+      const envName = envKey === "custom" ? "earth" : envKey;
+      const isBinary = ext === "stl" || ext === "glb";
+      let text = "";
+      let arrayBuffer = null;
+      let contentB64 = "";
+      if (isBinary) {
+        arrayBuffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuffer);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        contentB64 = btoa(bin);
+      } else {
+        text = await file.text();
+      }
+      const res = await client.analyzeCadDocument({
+        filename: file.name,
+        text,
+        arrayBuffer,
+        contentB64,
+        environment: envName,
+        modelApi: geminiModel,
+      });
+      if (Array.isArray(res.bim_elements) && res.bim_elements.length > 0) {
+        const next = res.bim_elements.map(normalizeBlenderObject);
+        setUndoStack((u) => [...u.slice(-29), baseObjects]);
+        setRedoStack([]);
+        setBaseObjects(next);
+        await syncAfterModelChange(next, `CAD Import: ${file.name}`);
+      }
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      if (res.models_memory) setModelMemoryStats(res.models_memory);
+      else setModelMemoryStats(client.getModelMemorySnapshot());
+      if (res.rl_recommendation) setRlLastOptimization(res.rl_recommendation);
+      setCadUploadInfo({
+        filename: file.name,
+        format: res.parsed?.format || ext,
+        elements: res.bim_elements?.length || 0,
+      });
+      setInspectorTab("agent");
+      setInspectorOpen(true);
+      setAgentBanner(
+        `Understood ${file.name} (${res.parsed?.format || ext}): ${res.bim_elements?.length || 0} CAD element(s) mapped & RL policy scored.`
+      );
+    } catch (err) {
+      setScultaError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+  };
+
   const handleReplayCachedRequest = async () => {
     if (!lastAgentRequest || agentBusy) return;
     setAgentBusy(true);
@@ -628,6 +756,109 @@ export function SimulationPlane({
         const tag = res._cache?.hit ? "[REDIS/API CACHE HIT]" : "[COMPUTED]";
         setAgentBanner(`${tag} ${res.agent_message}`);
       }
+    } catch (err) {
+      setScultaError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleRunRlOptimize = async () => {
+    if (agentBusy) return;
+    setAgentBusy(true);
+    setScultaError("");
+    try {
+      const envName = envKey === "custom" ? "earth" : envKey;
+      const before = computeCadRlRewardJS(expandedObjects, { environment: envName, scultaCode });
+      const res = await client.runRlGrpoOptimize({
+        elements: expandedObjects,
+        environment: envName,
+        prompt: agentPrompt || `Optimize ${expandedObjects.length} objects`,
+        modelApi: geminiModel,
+      });
+      if (Array.isArray(res.optimized_objects) && res.optimized_objects.length > 0) {
+        const next = res.optimized_objects.map(normalizeBlenderObject);
+        setUndoStack((u) => [...u.slice(-29), baseObjects]);
+        setRedoStack([]);
+        setBaseObjects(next);
+        if (res.sculta_code) setScultaCode(res.sculta_code);
+        if (res.clash_report) setClashReport(res.clash_report);
+        else await syncAfterModelChange(next, "GRPO RL Optimized");
+      }
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      else setApiCacheStats(client.getApiCacheSnapshot());
+      setRlLastOptimization({
+        ...res,
+        baseline_reward: res.baseline_reward ?? before.reward,
+        optimized_reward: res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward,
+      });
+      setInspectorTab("agent");
+      setInspectorOpen(true);
+      setAgentBanner(
+        `GRPO RL Policy executed '${res.recommended_action}' (reward ${res.baseline_reward ?? before.reward} -> ${res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward}).`
+      );
+    } catch (err) {
+      setScultaError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleUploadCadFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAgentBusy(true);
+    setScultaError("");
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "";
+      const envName = envKey === "custom" ? "earth" : envKey;
+      const isBinary = ext === "stl" || ext === "glb";
+      let text = "";
+      let arrayBuffer = null;
+      let contentB64 = "";
+      if (isBinary) {
+        arrayBuffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuffer);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        contentB64 = btoa(bin);
+      } else {
+        text = await file.text();
+      }
+      const res = await client.analyzeCadDocument({
+        filename: file.name,
+        text,
+        arrayBuffer,
+        contentB64,
+        environment: envName,
+        modelApi: geminiModel,
+      });
+      if (Array.isArray(res.bim_elements) && res.bim_elements.length > 0) {
+        const next = res.bim_elements.map(normalizeBlenderObject);
+        setUndoStack((u) => [...u.slice(-29), baseObjects]);
+        setRedoStack([]);
+        setBaseObjects(next);
+        await syncAfterModelChange(next, `CAD Import: ${file.name}`);
+      }
+      if (res._cache) setLastCacheMeta(res._cache);
+      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
+      if (res.models_memory) setModelMemoryStats(res.models_memory);
+      else setModelMemoryStats(client.getModelMemorySnapshot());
+      if (res.rl_recommendation) setRlLastOptimization(res.rl_recommendation);
+      setCadUploadInfo({
+        filename: file.name,
+        format: res.parsed?.format || ext,
+        elements: res.bim_elements?.length || 0,
+      });
+      setInspectorTab("agent");
+      setInspectorOpen(true);
+      setAgentBanner(
+        `Understood ${file.name} (${res.parsed?.format || ext}): ${res.bim_elements?.length || 0} CAD element(s) mapped & RL policy scored.`
+      );
     } catch (err) {
       setScultaError(String(err.message || err));
     } finally {
@@ -1032,6 +1263,24 @@ export function SimulationPlane({
                   >
                     + Tower &amp; CHW
                   </button>
+                  <button
+                    type="button"
+                    className="preset-chip"
+                    onClick={handleRunRlOptimize}
+                    disabled={agentBusy}
+                  >
+                    RL GRPO Optimize
+                  </button>
+                  <label className="preset-chip" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Upload size={11} />
+                    <span>Upload CAD</span>
+                    <input
+                      type="file"
+                      accept=".dxf,.ifc,.step,.stp,.stl,.obj,.json"
+                      onChange={handleUploadCadFile}
+                      style={{ display: "none" }}
+                    />
+                  </label>
                 </div>
               </div>
 
@@ -1239,6 +1488,42 @@ export function SimulationPlane({
                       Replay Last Request (Verify Cache HIT)
                     </button>
                   )}
+                </div>
+
+                <div className="detail-card">
+                  <h4>Kaggle GRPO RL Policy &amp; CAD Verifier</h4>
+                  <p style={{ margin: "0 0 4px", fontSize: 11, color: "var(--text-muted)" }}>
+                    Model: <strong>{rlPolicyStatus?.kaggle_base_model || "google/gemma-4/Transformers/gemma-4-e2b-it"}</strong>
+                  </p>
+                  <div className="cache-status-row" style={{ marginBottom: 6 }}>
+                    <span className="pill-mini ok">
+                      Acc: {Math.round((rlPolicyStatus?.pre_accuracy || 0) * 100)}% &rarr; {Math.round((rlPolicyStatus?.post_accuracy ?? 1) * 100)}%
+                    </span>
+                    <span className="cache-meta-text">
+                      Mean Reward: <strong>{rlPolicyStatus?.mean_reward_post ?? 0.9954}</strong>
+                    </span>
+                  </div>
+                  {cadUploadInfo && (
+                    <p style={{ margin: "0 0 5px", fontSize: 11 }}>
+                      Parsed CAD: <strong>{cadUploadInfo.filename}</strong> ({cadUploadInfo.format}) &middot; {cadUploadInfo.elements} parts
+                    </p>
+                  )}
+                  {rlLastOptimization && (
+                    <div style={{ margin: "0 0 6px", fontSize: 11 }}>
+                      Action: <strong>{rlLastOptimization.recommended_action}</strong> &middot; Reward:{" "}
+                      <strong>{rlLastOptimization.optimized_reward ?? rlLastOptimization.baseline_reward}</strong>
+                      {rlLastOptimization.reward_gain ? ` (+${rlLastOptimization.reward_gain})` : ""}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={handleRunRlOptimize}
+                    disabled={agentBusy}
+                  >
+                    Run GRPO RL CAD Optimize
+                  </button>
                 </div>
 
                 {vectorRecallHits.length > 0 && (
@@ -1905,6 +2190,7 @@ export function SimulationPlane({
                     value={memoryModelFilter}
                     onChange={(e) => setMemoryModelFilter(e.target.value)}
                     className="agent-mode-select"
+                    style={{ flexBasis: "100%" }}
                   >
                     <option value="">All Models</option>
                     {GEMINI_AGENT_MODELS.map((m) => (
