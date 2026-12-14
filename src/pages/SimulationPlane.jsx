@@ -741,7 +741,6 @@ export function SimulationPlane({
       setAgentBusy(false);
     }
   };
-  };
 
   const handleReplayCachedRequest = async () => {
     if (!lastAgentRequest || agentBusy) return;
@@ -756,109 +755,6 @@ export function SimulationPlane({
         const tag = res._cache?.hit ? "[REDIS/API CACHE HIT]" : "[COMPUTED]";
         setAgentBanner(`${tag} ${res.agent_message}`);
       }
-    } catch (err) {
-      setScultaError(String(err.message || err));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
-  const handleRunRlOptimize = async () => {
-    if (agentBusy) return;
-    setAgentBusy(true);
-    setScultaError("");
-    try {
-      const envName = envKey === "custom" ? "earth" : envKey;
-      const before = computeCadRlRewardJS(expandedObjects, { environment: envName, scultaCode });
-      const res = await client.runRlGrpoOptimize({
-        elements: expandedObjects,
-        environment: envName,
-        prompt: agentPrompt || `Optimize ${expandedObjects.length} objects`,
-        modelApi: geminiModel,
-      });
-      if (Array.isArray(res.optimized_objects) && res.optimized_objects.length > 0) {
-        const next = res.optimized_objects.map(normalizeBlenderObject);
-        setUndoStack((u) => [...u.slice(-29), baseObjects]);
-        setRedoStack([]);
-        setBaseObjects(next);
-        if (res.sculta_code) setScultaCode(res.sculta_code);
-        if (res.clash_report) setClashReport(res.clash_report);
-        else await syncAfterModelChange(next, "GRPO RL Optimized");
-      }
-      if (res._cache) setLastCacheMeta(res._cache);
-      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
-      else setApiCacheStats(client.getApiCacheSnapshot());
-      setRlLastOptimization({
-        ...res,
-        baseline_reward: res.baseline_reward ?? before.reward,
-        optimized_reward: res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward,
-      });
-      setInspectorTab("agent");
-      setInspectorOpen(true);
-      setAgentBanner(
-        `GRPO RL Policy executed '${res.recommended_action}' (reward ${res.baseline_reward ?? before.reward} -> ${res.optimized_reward ?? res.top_candidate?.verified_reward ?? before.reward}).`
-      );
-    } catch (err) {
-      setScultaError(String(err.message || err));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
-  const handleUploadCadFile = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setAgentBusy(true);
-    setScultaError("");
-    try {
-      const ext = file.name.split(".").pop()?.toLowerCase() || "";
-      const envName = envKey === "custom" ? "earth" : envKey;
-      const isBinary = ext === "stl" || ext === "glb";
-      let text = "";
-      let arrayBuffer = null;
-      let contentB64 = "";
-      if (isBinary) {
-        arrayBuffer = await file.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
-        let bin = "";
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        }
-        contentB64 = btoa(bin);
-      } else {
-        text = await file.text();
-      }
-      const res = await client.analyzeCadDocument({
-        filename: file.name,
-        text,
-        arrayBuffer,
-        contentB64,
-        environment: envName,
-        modelApi: geminiModel,
-      });
-      if (Array.isArray(res.bim_elements) && res.bim_elements.length > 0) {
-        const next = res.bim_elements.map(normalizeBlenderObject);
-        setUndoStack((u) => [...u.slice(-29), baseObjects]);
-        setRedoStack([]);
-        setBaseObjects(next);
-        await syncAfterModelChange(next, `CAD Import: ${file.name}`);
-      }
-      if (res._cache) setLastCacheMeta(res._cache);
-      if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
-      if (res.models_memory) setModelMemoryStats(res.models_memory);
-      else setModelMemoryStats(client.getModelMemorySnapshot());
-      if (res.rl_recommendation) setRlLastOptimization(res.rl_recommendation);
-      setCadUploadInfo({
-        filename: file.name,
-        format: res.parsed?.format || ext,
-        elements: res.bim_elements?.length || 0,
-      });
-      setInspectorTab("agent");
-      setInspectorOpen(true);
-      setAgentBanner(
-        `Understood ${file.name} (${res.parsed?.format || ext}): ${res.bim_elements?.length || 0} CAD element(s) mapped & RL policy scored.`
-      );
     } catch (err) {
       setScultaError(String(err.message || err));
     } finally {
