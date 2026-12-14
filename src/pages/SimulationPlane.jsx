@@ -61,6 +61,9 @@ import { PHYSICS_ENVIRONMENTS, SOLVER_PROFILES } from "../sim3d/UnrealChaosEngin
 import {
   KAGGLE_RL_CHECKPOINT_META,
   computeCadRlRewardJS,
+  exportSceneToBlenderPython,
+  exportSceneToUnrealT3D,
+  exportSceneToUsdAscii,
 } from "../sim3d/cadUnderstanding.js";
 import { GEMINI_AGENT_MODELS } from "../sim3d/geminiAgentEngine.js";
 import { DISCIPLINE_SANDBOX_OBJECTS, objectsToScultaPipe } from "../sim3d/scultaCodegen.js";
@@ -103,7 +106,9 @@ export function SimulationPlane({
   const [xray, setXray] = useState(false);
   const [snapGrid, setSnapGrid] = useState(false);
   const [showForceVectors, setShowForceVectors] = useState(true);
-  const [sliceY, setSliceY] = useState(5.6);
+  const [sliceY, setSliceY] = useState(30.0);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [cameraFitTrigger, setCameraFitTrigger] = useState(0);
 
   // Unreal Chaos + NVIDIA PhysX/DLSS + AMD FidelityFX State
   const [solverProfile, setSolverProfile] = useState("unreal_chaos");
@@ -320,6 +325,7 @@ export function SimulationPlane({
       else if (k === "r") setTransformMode("rotate");
       else if (k === "s") setTransformMode("scale");
       else if (k === "p") setTransformMode("impulse");
+      else if (k === "f") setCameraFitTrigger((n) => n + 1);
       else if (e.key === "Escape") {
         setTransformMode("select");
         setAddMenuOpen(false);
@@ -401,6 +407,7 @@ export function SimulationPlane({
     if (scultaTemplates[id]?.code) {
       setScultaCode(scultaTemplates[id].code);
     }
+    setTimeout(() => setCameraFitTrigger((n) => n + 1), 60);
   };
 
   const handleTransformObject = useCallback(
@@ -681,16 +688,14 @@ export function SimulationPlane({
     }
   };
 
-  const handleUploadCadFile = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+  const processUploadedCadFile = async (file) => {
     if (!file) return;
     setAgentBusy(true);
     setScultaError("");
     try {
       const ext = file.name.split(".").pop()?.toLowerCase() || "";
       const envName = envKey === "custom" ? "earth" : envKey;
-      const isBinary = ext === "stl" || ext === "glb";
+      const isBinary = ["stl", "glb", "blend", "fbx", "usdc", "uasset", "umap"].includes(ext);
       let text = "";
       let arrayBuffer = null;
       let contentB64 = "";
@@ -715,10 +720,14 @@ export function SimulationPlane({
       });
       if (Array.isArray(res.bim_elements) && res.bim_elements.length > 0) {
         const next = res.bim_elements.map(normalizeBlenderObject);
+        const maxElY = Math.max(8, ...next.map((o) => Number(o.max_xyz?.[1] || 0)));
+        if (maxElY > sliceY) setSliceY(Math.ceil(maxElY + 4));
         setUndoStack((u) => [...u.slice(-29), baseObjects]);
         setRedoStack([]);
         setBaseObjects(next);
+        setViewMode("blender");
         await syncAfterModelChange(next, `CAD Import: ${file.name}`);
+        setTimeout(() => setCameraFitTrigger((n) => n + 1), 80);
       }
       if (res._cache) setLastCacheMeta(res._cache);
       if (res.redis_api_cache) setApiCacheStats(res.redis_api_cache);
@@ -733,13 +742,49 @@ export function SimulationPlane({
       setInspectorTab("agent");
       setInspectorOpen(true);
       setAgentBanner(
-        `Understood ${file.name} (${res.parsed?.format || ext}): ${res.bim_elements?.length || 0} CAD element(s) mapped & RL policy scored.`
+        `Imported ${file.name} (${res.parsed?.format || ext}): ${res.bim_elements?.length || 0} Blender/UE/CAD element(s) parsed & RL scored.`
       );
     } catch (err) {
       setScultaError(String(err.message || err));
     } finally {
       setAgentBusy(false);
+      setIsDraggingFile(false);
     }
+  };
+
+  const handleUploadCadFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    await processUploadedCadFile(file);
+  };
+
+  const handleExportScene = (fmt) => {
+    const objs = expandedObjects;
+    let content = "";
+    let filename = `ple_scene.${fmt}`;
+    if (fmt === "py") {
+      content = exportSceneToBlenderPython(objs, `PLE_${discipline.toUpperCase()}`);
+      filename = `ple_${discipline}_blender.py`;
+    } else if (fmt === "t3d") {
+      content = exportSceneToUnrealT3D(objs, `PLE_${discipline.toUpperCase()}`);
+      filename = `ple_${discipline}_unreal.t3d`;
+    } else if (fmt === "usda") {
+      content = exportSceneToUsdAscii(objs, `PLE_${discipline.toUpperCase()}`);
+      filename = `ple_${discipline}_openusd.usda`;
+    } else {
+      content = JSON.stringify({ scene_id: activeSceneKey, discipline, elements: objs }, null, 2);
+      filename = `ple_${discipline}_scene.json`;
+    }
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setAgentBanner(`Exported ${objs.length} 3D objects to ${filename}.`);
   };
 
   const handleReplayCachedRequest = async () => {
@@ -814,10 +859,12 @@ export function SimulationPlane({
 
           <div className="quick-scene-tabs">
             {[
-              { id: "mechanical", label: "MEP" },
+              { id: "structural", label: "(A) Roof Deck" },
+              { id: "civil", label: "(B) Site IFC" },
+              { id: "electrical", label: "(C) LV 32" },
+              { id: "mechanical", label: "(D) Cooling/MEP" },
               { id: "testbench", label: "Chaos Bench" },
               { id: "pendulum", label: "Pendulum" },
-              { id: "stack", label: "Stack" },
               { id: "graph", label: "3D Graph" },
             ].map((item) => {
               const active =
@@ -930,7 +977,28 @@ export function SimulationPlane({
       {/* Main Clean 2-Column Workspace: Full-Bleed Canvas + Collapsible 340px Inspector */}
       <main className={`plane-workspace ${inspectorOpen ? "" : "inspector-collapsed"}`}>
         <section className="plane-center" aria-label="Interactive 3D Simulation Plane">
-          <div className="plane-viewport-wrap">
+          <div
+            className={`plane-viewport-wrap ${isDraggingFile ? "dragging-file" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isDraggingFile) setIsDraggingFile(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setIsDraggingFile(false);
+            }}
+            onDrop={async (e) => {
+              e.preventDefault();
+              setIsDraggingFile(false);
+              const f = e.dataTransfer?.files?.[0];
+              if (f) await processUploadedCadFile(f);
+            }}
+          >
+            {isDraggingFile && (
+              <div className="viewport-drop-overlay" role="status">
+                <Upload size={22} />
+                <strong>Drop Blender (.blend, .fbx, .dae, .glb, .obj), Unreal (.t3d, .udatasmith, .usda, .uasset) or CAD (.ifc, .dxf, .step, .stl)</strong>
+              </div>
+            )}
             <ThreeViewport
               viewMode={viewMode}
               shadingMode={shadingMode}
@@ -955,6 +1023,7 @@ export function SimulationPlane({
               physicsResetTrigger={physicsResetTrigger}
               physicsActionSignal={physicsActionSignal}
               cameraResetTrigger={cameraResetTrigger}
+              cameraFitTrigger={cameraFitTrigger}
               envConfig={activeEnvConfig}
               onSelectObject={(meta) => {
                 setSelectedMeta(meta);
@@ -1025,9 +1094,9 @@ export function SimulationPlane({
               <button
                 type="button"
                 className="rail-icon-btn"
-                onClick={() => setCameraResetTrigger((n) => n + 1)}
-                title="Reset Viewport Camera"
-                aria-label="Reset Viewport Camera"
+                onClick={() => setCameraFitTrigger((n) => n + 1)}
+                title="Frame Scene Bounds (F)"
+                aria-label="Frame Scene Bounds"
               >
                 <Camera size={14} />
               </button>
@@ -1097,9 +1166,9 @@ export function SimulationPlane({
             )}
 
             <div className="env-hud-pill">
-              <DecryptedText
-                text={`${SOLVER_PROFILES[solverProfile]?.badge || "Chaos"} · ${activeEnvConfig.shortLabel} · DLSS ${Number(dlssScale).toFixed(2)}x · CAS ${Number(amdCasSharpness).toFixed(2)}`}
-              />
+              <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: "0.01em" }}>
+                {`${SOLVER_PROFILES[solverProfile]?.badge || "Chaos"} · ${activeEnvConfig.shortLabel} · DLSS ${Number(dlssScale).toFixed(2)}x · CAS ${Number(amdCasSharpness).toFixed(2)}`}
+              </span>
             </div>
 
             {shadingMode === "stress" && (
@@ -1169,14 +1238,23 @@ export function SimulationPlane({
                   </button>
                   <label className="preset-chip" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                     <Upload size={11} />
-                    <span>Upload CAD</span>
+                    <span>Import Blender/UE/CAD</span>
                     <input
                       type="file"
-                      accept=".dxf,.ifc,.step,.stp,.stl,.obj,.json"
+                      accept=".blend,.t3d,.udatasmith,.usd,.usda,.usdc,.uasset,.umap,.fbx,.dae,.glb,.gltf,.obj,.stl,.ifc,.dxf,.step,.stp,.sculta,.json"
                       onChange={handleUploadCadFile}
                       style={{ display: "none" }}
                     />
                   </label>
+                  <button type="button" className="preset-chip" onClick={() => handleExportScene("py")} title="Export Blender bpy Script (.py)">
+                    <Download size={10} style={{ marginRight: 3, verticalAlign: "middle" }} />.py Blender
+                  </button>
+                  <button type="button" className="preset-chip" onClick={() => handleExportScene("t3d")} title="Export Unreal Engine 5 Level (.t3d)">
+                    <Download size={10} style={{ marginRight: 3, verticalAlign: "middle" }} />.t3d Unreal
+                  </button>
+                  <button type="button" className="preset-chip" onClick={() => handleExportScene("usda")} title="Export OpenUSD Stage (.usda)">
+                    <Download size={10} style={{ marginRight: 3, verticalAlign: "middle" }} />.usda USD
+                  </button>
                 </div>
               </div>
 

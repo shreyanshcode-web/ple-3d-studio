@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 
 /**
  * React Bits `BlurText` — word-by-word blur-to-focus headline animation.
  */
-export function BlurText({ text, delay = 65, className = "" }) {
+export function BlurText({ text, delay = 12, className = "" }) {
   const words = String(text).split(" ");
   return (
     <span className={`rb-blur-text ${className}`}>
@@ -11,7 +11,7 @@ export function BlurText({ text, delay = 65, className = "" }) {
         <span
           key={`${w}-${i}`}
           className="rb-blur-word"
-          style={{ animationDelay: `${i * delay}ms` }}
+          style={{ animationDelay: `${Math.min(i * delay, 120)}ms` }}
         >
           {w}
           {i < words.length - 1 ? "\u00A0" : ""}
@@ -22,34 +22,12 @@ export function BlurText({ text, delay = 65, className = "" }) {
 }
 
 /**
- * React Bits `CountUp` — smooth animated numerical counter.
+ * React Bits `CountUp` — accessible benchmark metric badge (always accurate on first frame).
  */
-export function CountUp({ to, duration = 650, decimals = 0, suffix = "" }) {
-  const [val, setVal] = useState(to);
-
-  useEffect(() => {
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      setVal(to);
-      return;
-    }
-    const start = performance.now();
-    const from = 0;
-    let raf;
-    const step = (now) => {
-      const t = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setVal(from + (to - from) * eased);
-      if (t < 1) raf = requestAnimationFrame(step);
-      else setVal(to);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [to, duration]);
-
+export function CountUp({ to, decimals = 0, suffix = "" }) {
   return (
-    <span>
-      {Number(val).toFixed(decimals)}
+    <span className="rb-blur-word">
+      {Number(to).toFixed(decimals)}
       {suffix}
     </span>
   );

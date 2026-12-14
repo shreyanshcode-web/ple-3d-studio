@@ -7,14 +7,19 @@ const CHARS = "ABCDEF0123456789abcdefxyz#@";
  */
 export function DecryptedText({
   text,
-  speed = 32,
-  maxIterations = 8,
+  speed = 24,
+  maxIterations = 5,
   className = "",
 }) {
   const [display, setDisplay] = useState(text);
   const [hoverTrigger, setHoverTrigger] = useState(0);
 
   useEffect(() => {
+    setDisplay(text);
+  }, [text]);
+
+  useEffect(() => {
+    if (!hoverTrigger) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
       setDisplay(text);

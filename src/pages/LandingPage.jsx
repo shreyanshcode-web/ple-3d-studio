@@ -245,7 +245,7 @@ export function LandingPage({
         <section aria-labelledby="arch-heading">
           <div className="section-head">
             <h2 id="arch-heading">Separated Agent Harness &amp; Simulation Architecture</h2>
-            <p className="subtitle">Full Blender BMesh CAD kernel, Unreal Chaos + NVIDIA PhysX/DLSS + AMD FidelityFX RCAS rendering and physics.</p>
+            <p className="subtitle">Blender (.blend/.fbx/.dae/.py) &amp; Unreal Engine (.t3d/.udatasmith/.usd/.uasset) I/O, Unreal Chaos + NVIDIA PhysX/DLSS &amp; AMD RCAS physics.</p>
           </div>
           <div className="pillars-grid">
             {ARCHITECTURE_PILLARS.map((p) => {

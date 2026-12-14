@@ -318,9 +318,498 @@ export function parseStlBuffer(buffer, filename = "part.stl") {
   };
 }
 
+export function parseGlbOrGltf({ text = "", arrayBuffer = null, filename = "scene.glb" }) {
+  let gltf = null;
+  let fmt = "gltf";
+  if (arrayBuffer && arrayBuffer.byteLength >= 20) {
+    const dv = new DataView(arrayBuffer);
+    if (dv.getUint32(0, true) === 0x46546c67) {
+      fmt = "glb";
+      const chunkLen = dv.getUint32(12, true);
+      const chunkType = dv.getUint32(16, true);
+      if (chunkType === 0x4e4f534a && 20 + chunkLen <= arrayBuffer.byteLength) {
+        try {
+          gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(arrayBuffer, 20, chunkLen)));
+        } catch {}
+      }
+    }
+  }
+  if (!gltf && text) {
+    try {
+      gltf = JSON.parse(text);
+    } catch {}
+  }
+  if (!gltf) return { format: fmt, bim_elements: [] };
+  const meshes = gltf.meshes || [];
+  const nodes = gltf.nodes || [];
+  const accessors = gltf.accessors || [];
+  const elements = [];
+  for (let idx = 0; idx < Math.min(60, nodes.length); idx += 1) {
+    const node = nodes[idx];
+    const mIdx = node.mesh;
+    if (mIdx === undefined || mIdx >= meshes.length) continue;
+    const mesh = meshes[mIdx];
+    const prim = (mesh.primitives || [{}])[0];
+    const posIdx = prim.attributes?.POSITION;
+    const acc = posIdx !== undefined && posIdx < accessors.length ? accessors[posIdx] : {};
+    const bmin = acc.min || [-0.6, 0, -0.6];
+    const bmax = acc.max || [0.6, 1.4, 0.6];
+    const [tx = 0, ty = 0, tz = 0] = node.translation || [];
+    const nm = node.name || mesh.name || `GLTF_${idx}`;
+    const { discipline, category } = layerDisciplineAndCategory(nm);
+    elements.push(
+      normalizeBlenderObject({
+        id: `GLTF_${idx}`,
+        name: nm,
+        shape: category === "chw_pipe" ? "pipe" : discipline === "structural" ? "ibeam" : "box",
+        discipline,
+        category,
+        material_type: discipline === "civil" ? "concrete" : "steel",
+        body_type: "static",
+        min_xyz: [Number((Number(bmin[0]) + Number(tx)).toFixed(3)), Number((Number(bmin[1]) + Number(ty)).toFixed(3)), Number((Number(bmin[2]) + Number(tz)).toFixed(3))],
+        max_xyz: [Number((Math.max(Number(bmin[0]) + 0.1, Number(bmax[0])) + Number(tx)).toFixed(3)), Number((Math.max(Number(bmin[1]) + 0.1, Number(bmax[1])) + Number(ty)).toFixed(3)), Number((Math.max(Number(bmin[2]) + 0.1, Number(bmax[2])) + Number(tz)).toFixed(3))],
+        sheet: filename,
+        code_ref: "GLTF-2.0",
+      })
+    );
+  }
+  return { format: fmt, mesh_count: meshes.length, node_count: nodes.length, bim_elements: elements };
+}
+
+export async function parseBlendBufferAsync(arrayBuffer, filename = "scene.blend") {
+  let bytes = new Uint8Array(arrayBuffer || new ArrayBuffer(0));
+  if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && typeof DecompressionStream !== "undefined") {
+    try {
+      const ds = new DecompressionStream("gzip");
+      const decomp = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+      bytes = new Uint8Array(decomp);
+    } catch {}
+  }
+  const sliceLen = Math.min(bytes.byteLength, 2_500_000);
+  const latin = new TextDecoder("latin1").decode(bytes.subarray(0, sliceLen));
+  const validMagic = latin.startsWith("BLENDER");
+  const ver = validMagic && /^\d{3}/.test(latin.slice(9, 12)) ? `v${latin.slice(9, 12)}` : "v4.x";
+  const names = [];
+  for (const m of latin.matchAll(/\x00(?:OB|ME)([A-Za-z0-9_.\- ]{2,44})\x00/g)) {
+    const nm = m[1].trim();
+    if (nm && !names.includes(nm) && !/^(camera|light|lamp)$/i.test(nm)) names.push(nm);
+  }
+  const labels = names.length ? names : validMagic ? [filename.replace(/\.blend$/i, "")] : [];
+  const elements = labels.slice(0, 40).map((nm, idx) => {
+    const { discipline, category } = layerDisciplineAndCategory(nm);
+    const x0 = (idx % 6) * 2.4;
+    const z0 = Math.floor(idx / 6) * 2.4;
+    return normalizeBlenderObject({
+      id: `BLEND_${idx}`,
+      name: `Blender ${nm}`,
+      shape: category === "chw_pipe" ? "pipe" : discipline === "structural" ? "ibeam" : "box",
+      discipline,
+      category,
+      material_type: discipline === "civil" ? "concrete" : "steel",
+      body_type: "static",
+      min_xyz: [x0, 0, z0],
+      max_xyz: [x0 + 1.4, 2.2, z0 + 1.4],
+      sheet: filename,
+      code_ref: `BLENDER-${ver}`,
+    });
+  });
+  return { format: "blend", valid_blender_header: validMagic, blender_version: ver, object_datablocks: names.slice(0, 40), bim_elements: elements };
+}
+
+export function parseFbxCad({ text = "", arrayBuffer = null, filename = "scene.fbx" }) {
+  const bytes = arrayBuffer ? new Uint8Array(arrayBuffer) : null;
+  const isBin = Boolean(bytes && new TextDecoder("latin1").decode(bytes.subarray(0, 24)).startsWith("Kaydara FBX Binary"));
+  const elements = [];
+  if (isBin) {
+    const latin = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.byteLength, 2_500_000)));
+    const names = [];
+    for (const m of latin.matchAll(/Model::([A-Za-z0-9_.\- ]{2,44})/g)) {
+      const nm = m[1].trim();
+      if (nm && !names.includes(nm)) names.push(nm);
+    }
+    names.slice(0, 40).forEach((nm, idx) => {
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      const x0 = (idx % 6) * 2.4;
+      const z0 = Math.floor(idx / 6) * 2.4;
+      elements.push(
+        normalizeBlenderObject({
+          id: `FBX_${idx}`,
+          name: `FBX ${nm}`,
+          shape: discipline === "structural" ? "ibeam" : "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [x0, 0, z0],
+          max_xyz: [x0 + 1.5, 2.0, z0 + 1.5],
+          sheet: filename,
+          code_ref: "FBX-BIN",
+        })
+      );
+    });
+  } else {
+    const blocks = String(text || "").split(/Model:\s*\d*,\s*"Model::/g);
+    blocks.slice(1, 41).forEach((blk, idx) => {
+      const nm = blk.split('"', 1)[0]?.trim() || `Model_${idx}`;
+      const tm = blk.match(/P:\s*"Lcl Translation"[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      const sm = blk.match(/P:\s*"Lcl Scaling"[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      const tx = tm ? Number(tm[1]) : idx * 2.2;
+      const ty = tm ? Number(tm[2]) : 0;
+      const tz = tm ? Number(tm[3]) : 0;
+      const unitScale = Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz)) > 80 ? 0.01 : 1.0;
+      const sx = sm ? Math.max(0.25, Math.abs(Number(sm[1]))) : 1.4;
+      const sy = sm ? Math.max(0.25, Math.abs(Number(sm[2]))) : 2.0;
+      const sz = sm ? Math.max(0.25, Math.abs(Number(sm[3]))) : 1.4;
+      const cx = tx * unitScale;
+      const cy = Math.max(0, ty * unitScale);
+      const cz = tz * unitScale;
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      elements.push(
+        normalizeBlenderObject({
+          id: `FBX_${idx}`,
+          name: `FBX ${nm}`,
+          shape: discipline === "structural" ? "ibeam" : "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [Number((cx - sx * 0.5).toFixed(3)), Number(cy.toFixed(3)), Number((cz - sz * 0.5).toFixed(3))],
+          max_xyz: [Number((cx + sx * 0.5).toFixed(3)), Number((cy + sy).toFixed(3)), Number((cz + sz * 0.5).toFixed(3))],
+          sheet: filename,
+          code_ref: "FBX-ASCII",
+        })
+      );
+    });
+  }
+  return { format: "fbx", encoding: isBin ? "binary" : "ascii", bim_elements: elements };
+}
+
+export function parseDaeCad(text, filename = "scene.dae") {
+  const elements = [];
+  const doc = typeof DOMParser !== "undefined" ? new DOMParser().parseFromString(String(text || ""), "application/xml") : null;
+  if (doc) {
+    const nodes = Array.from(doc.getElementsByTagName("node"));
+    nodes.slice(0, 60).forEach((node, idx) => {
+      const nm = node.getAttribute("name") || node.getAttribute("id") || `Node_${idx}`;
+      let tx = idx * 2.0, ty = 0, tz = 0;
+      const tEl = node.getElementsByTagName("translate")[0];
+      if (tEl?.textContent) {
+        const nums = tEl.textContent.trim().split(/\s+/).map(Number);
+        if (nums.length >= 3 && nums.every(Number.isFinite)) {
+          tx = nums[0]; ty = Math.max(0, nums[2]); tz = nums[1];
+        }
+      }
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      elements.push(
+        normalizeBlenderObject({
+          id: `DAE_${idx}`,
+          name: `DAE ${nm}`,
+          shape: discipline === "structural" ? "ibeam" : "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [tx - 0.6, ty, tz - 0.6],
+          max_xyz: [tx + 0.6, ty + 1.8, tz + 0.6],
+          sheet: filename,
+          code_ref: "COLLADA-1.4",
+        })
+      );
+    });
+  }
+  return { format: "dae", bim_elements: elements };
+}
+
+export function parseUnrealT3dCad(text, filename = "Level.t3d") {
+  const elements = [];
+  let inActor = false;
+  let curName = "";
+  let curMesh = "";
+  let loc = [0, 0, 0];
+  let scale = [1, 1, 1];
+  const flush = () => {
+    if (!inActor || !curName) return;
+    const label = curMesh ? `${curName} (${curMesh})` : curName;
+    const cx = loc[0] / 100.0;
+    const cyBase = Math.max(0, loc[2] / 100.0);
+    const cz = loc[1] / 100.0;
+    const sx = Math.max(0.3, Math.abs(scale[0]) * 1.2);
+    const sy = Math.max(0.3, Math.abs(scale[2]) * 1.6);
+    const sz = Math.max(0.3, Math.abs(scale[1]) * 1.2);
+    const { discipline, category } = layerDisciplineAndCategory(label);
+    elements.push(
+      normalizeBlenderObject({
+        id: `UE_${elements.length}`,
+        name: label,
+        shape: category === "chw_pipe" ? "pipe" : discipline === "structural" ? "ibeam" : "box",
+        discipline,
+        category,
+        material_type: discipline === "civil" ? "concrete" : "steel",
+        body_type: "static",
+        min_xyz: [Number((cx - sx * 0.5).toFixed(3)), Number(cyBase.toFixed(3)), Number((cz - sz * 0.5).toFixed(3))],
+        max_xyz: [Number((cx + sx * 0.5).toFixed(3)), Number((cyBase + sy).toFixed(3)), Number((cz + sz * 0.5).toFixed(3))],
+        sheet: filename,
+        code_ref: "UE5-T3D",
+      })
+    );
+  };
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const ln = raw.trim();
+    if (ln.startsWith("Begin Actor")) {
+      inActor = true;
+      curName = ln.match(/Name=([A-Za-z0-9_.\-]+)/)?.[1] || ln.match(/Class=([A-Za-z0-9_./\-]+)/)?.[1]?.split(".").pop() || "UEActor";
+      curMesh = "";
+      loc = [0, 0, 0];
+      scale = [1, 1, 1];
+    } else if (ln.startsWith("End Actor")) {
+      flush();
+      inActor = false;
+    } else if (inActor) {
+      const sm = ln.match(/StaticMesh=[^'"]*['"]([^'"]+)['"]/);
+      if (sm) curMesh = sm[1].split(".").pop();
+      const lm = ln.match(/RelativeLocation=\(\s*X=(-?\d+(?:\.\d+)?)\s*,\s*Y=(-?\d+(?:\.\d+)?)\s*,\s*Z=(-?\d+(?:\.\d+)?)/);
+      if (lm) loc = [Number(lm[1]), Number(lm[2]), Number(lm[3])];
+      const scm = ln.match(/RelativeScale3D=\(\s*X=(-?\d+(?:\.\d+)?)\s*,\s*Y=(-?\d+(?:\.\d+)?)\s*,\s*Z=(-?\d+(?:\.\d+)?)/);
+      if (scm) scale = [Number(scm[1]), Number(scm[2]), Number(scm[3])];
+    }
+  }
+  return { format: "t3d", bim_elements: elements.slice(0, 60) };
+}
+
+export function parseUnrealDatasmithCad(text, filename = "scene.udatasmith") {
+  const elements = [];
+  const doc = typeof DOMParser !== "undefined" ? new DOMParser().parseFromString(String(text || ""), "application/xml") : null;
+  if (doc) {
+    const actors = Array.from(doc.querySelectorAll("Actor, ActorMesh, StaticMeshActor"));
+    actors.slice(0, 60).forEach((actor, idx) => {
+      const nm = actor.getAttribute("name") || actor.getAttribute("label") || `DatasmithActor_${idx}`;
+      const tf = actor.querySelector("Transform");
+      const tx = tf ? Number(tf.getAttribute("tx") || 0) / 100 : idx * 2.2;
+      const ty = tf ? Math.max(0, Number(tf.getAttribute("tz") || 0) / 100) : 0;
+      const tz = tf ? Number(tf.getAttribute("ty") || 0) / 100 : 0;
+      const sx = tf ? Math.max(0.4, Math.abs(Number(tf.getAttribute("sx") || 1)) * 1.4) : 1.4;
+      const sy = tf ? Math.max(0.4, Math.abs(Number(tf.getAttribute("sz") || 1)) * 1.8) : 1.8;
+      const sz = tf ? Math.max(0.4, Math.abs(Number(tf.getAttribute("sy") || 1)) * 1.4) : 1.4;
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      elements.push(
+        normalizeBlenderObject({
+          id: `DSM_${idx}`,
+          name: `Datasmith ${nm}`,
+          shape: discipline === "structural" ? "ibeam" : "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [tx - sx * 0.5, ty, tz - sz * 0.5],
+          max_xyz: [tx + sx * 0.5, ty + sy, tz + sz * 0.5],
+          sheet: filename,
+          code_ref: "UE-DATASMITH",
+        })
+      );
+    });
+  }
+  return { format: "udatasmith", bim_elements: elements };
+}
+
+export function parseUsdCad({ text = "", arrayBuffer = null, filename = "scene.usda" }) {
+  const bytes = arrayBuffer ? new Uint8Array(arrayBuffer) : null;
+  const isCrate = Boolean(bytes && new TextDecoder("latin1").decode(bytes.subarray(0, 8)) === "PXR-USDC");
+  const elements = [];
+  if (isCrate) {
+    const latin = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.byteLength, 1_500_000)));
+    const prims = [];
+    for (const m of latin.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{3,40})\b/g)) {
+      const s = m[1];
+      if (/(beam|col|duct|pipe|pump|tower|footing|panel|sprinkler)/i.test(s) && !prims.includes(s)) prims.push(s);
+    }
+    prims.slice(0, 30).forEach((nm, idx) => {
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      elements.push(
+        normalizeBlenderObject({
+          id: `USDC_${idx}`,
+          name: `USD ${nm}`,
+          shape: "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [idx * 2.0, 0, 0],
+          max_xyz: [idx * 2.0 + 1.4, 2.0, 1.4],
+          sheet: filename,
+          code_ref: "OPENUSD-CRATE",
+        })
+      );
+    });
+  } else {
+    const raw = String(text || "");
+    const matches = raw.matchAll(/def\s+(Xform|Cube|Mesh|Cylinder|Sphere)\s+"([^"]+)"\s*(?:\([^)]*\))?\s*\{([^}]*)\}/gs);
+    let idx = 0;
+    for (const m of matches) {
+      const [, ptype, nm, body] = m;
+      const tm = body.match(/xformOp:translate\s*=\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      const sm = body.match(/xformOp:scale\s*=\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      const szM = body.match(/double\s+size\s*=\s*(-?\d+(?:\.\d+)?)/);
+      const tx = tm ? Number(tm[1]) : idx * 2.0;
+      const ty = tm ? Number(tm[2]) : 1.0;
+      const tz = tm ? Number(tm[3]) : 0.0;
+      const bsz = szM ? Number(szM[1]) : 1.2;
+      const sx = sm ? Number(sm[1]) * bsz : bsz;
+      const sy = sm ? Number(sm[2]) * bsz : bsz;
+      const sz = sm ? Number(sm[3]) * bsz : bsz;
+      const { discipline, category } = layerDisciplineAndCategory(nm);
+      elements.push(
+        normalizeBlenderObject({
+          id: `USDA_${idx}`,
+          name: `USD ${nm}`,
+          shape: ptype === "Cylinder" ? "cylinder" : ptype === "Sphere" ? "sphere" : "box",
+          discipline,
+          category,
+          material_type: "steel",
+          body_type: "static",
+          min_xyz: [tx - sx * 0.5, Math.max(0, ty - sy * 0.5), tz - sz * 0.5],
+          max_xyz: [tx + sx * 0.5, Math.max(0.2, ty + sy * 0.5), tz + sz * 0.5],
+          sheet: filename,
+          code_ref: "OPENUSD-ASCII",
+        })
+      );
+      idx += 1;
+    }
+  }
+  return { format: "usd", crate_binary: isCrate, bim_elements: elements };
+}
+
+export function parseUnrealAssetBuffer(arrayBuffer, filename = "Asset.uasset") {
+  const bytes = new Uint8Array(arrayBuffer || new ArrayBuffer(0));
+  const dv = bytes.byteLength >= 4 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
+  const tag = dv ? dv.getUint32(0, true) : 0;
+  const validMagic = tag === 0x9e2a83c1 || tag === 0xc1832a9e;
+  const latin = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.byteLength, 2_000_000)));
+  const paths = [];
+  for (const m of latin.matchAll(/\/Game\/[A-Za-z0-9_/\-.]{3,75}/g)) {
+    if (!paths.includes(m[0])) paths.push(m[0]);
+  }
+  const labels = paths.length ? paths.map((p) => p.split("/").pop()) : validMagic ? [filename.replace(/\.(uasset|umap)$/i, "")] : [];
+  const elements = labels.slice(0, 25).map((nm, idx) => {
+    const { discipline, category } = layerDisciplineAndCategory(nm);
+    return normalizeBlenderObject({
+      id: `UEPKG_${idx}`,
+      name: `UE ${nm}`,
+      shape: discipline === "structural" ? "ibeam" : "box",
+      discipline,
+      category,
+      material_type: "steel",
+      body_type: "static",
+      min_xyz: [idx * 2.5, 0, 0],
+      max_xyz: [idx * 2.5 + 1.6, 2.2, 1.6],
+      sheet: filename,
+      code_ref: "UE5-PACKAGE",
+    });
+  });
+  return { format: filename.split(".").pop()?.toLowerCase() || "uasset", valid_unreal_package: validMagic, package_paths: paths, bim_elements: elements };
+}
+
+export function exportSceneToBlenderPython(elements, title = "PLE_Blender_Scene") {
+  const lines = [
+    `# Blender Python (bpy) Build Script: ${title}`,
+    "import bpy",
+    "bpy.ops.object.select_all(action='SELECT')",
+    "bpy.ops.object.delete(use_global=False)",
+    "",
+  ];
+  (elements || []).forEach((el, idx) => {
+    const [mn, mx] = [el.min_xyz || [0, 0, 0], el.max_xyz || [1, 1, 1]];
+    const sx = Math.max(0.05, Number(mx[0]) - Number(mn[0]));
+    const sy = Math.max(0.05, Number(mx[1]) - Number(mn[1]));
+    const sz = Math.max(0.05, Number(mx[2]) - Number(mn[2]));
+    const cx = 0.5 * (Number(mn[0]) + Number(mx[0]));
+    const cyBl = -0.5 * (Number(mn[2]) + Number(mx[2]));
+    const czBl = 0.5 * (Number(mn[1]) + Number(mx[1]));
+    const nm = String(el.name || el.id || `PLE_Part_${idx}`).replace(/'/g, "");
+    lines.push(
+      `bpy.ops.mesh.primitive_cube_add(size=1.0, location=(${cx.toFixed(3)}, ${cyBl.toFixed(3)}, ${czBl.toFixed(3)}))`,
+      `obj_${idx} = bpy.context.active_object`,
+      `obj_${idx}.name = '${nm}'`,
+      `obj_${idx}.scale = (${sx.toFixed(3)}, ${sz.toFixed(3)}, ${sy.toFixed(3)})`
+    );
+  });
+  return lines.join("\n") + "\n";
+}
+
+export function exportSceneToUnrealT3D(elements, title = "PLE_Unreal_Level") {
+  const lines = ["Begin Map", "   Begin Level"];
+  (elements || []).forEach((el, idx) => {
+    const [mn, mx] = [el.min_xyz || [0, 0, 0], el.max_xyz || [1, 1, 1]];
+    const cxCm = 0.5 * (Number(mn[0]) + Number(mx[0])) * 100.0;
+    const cyCm = 0.5 * (Number(mn[2]) + Number(mx[2])) * 100.0;
+    const czCm = Number(mn[1]) * 100.0;
+    const sx = Math.max(0.1, Number(mx[0]) - Number(mn[0]));
+    const sy = Math.max(0.1, Number(mx[2]) - Number(mn[2]));
+    const sz = Math.max(0.1, Number(mx[1]) - Number(mn[1]));
+    const nm = String(el.id || `PLE_Actor_${idx}`).replace(/[^A-Za-z0-9_]/g, "_");
+    const dyn = String(el.body_type || "static").toLowerCase() === "dynamic";
+    lines.push(
+      `      Begin Actor Class=/Script/Engine.StaticMeshActor Name=${nm} Archetype=/Script/Engine.StaticMeshActor'/Script/Engine.Default__StaticMeshActor'`,
+      `         Begin Object Class=/Script/Engine.StaticMeshComponent Name="StaticMeshComponent0"`,
+      "            StaticMesh=/Engine/BasicShapes/Cube.Cube",
+      `            RelativeLocation=(X=${cxCm.toFixed(2)},Y=${cyCm.toFixed(2)},Z=${czCm.toFixed(2)})`,
+      `            RelativeScale3D=(X=${sx.toFixed(3)},Y=${sy.toFixed(3)},Z=${sz.toFixed(3)})`,
+      `            BodyInstance=(bSimulatePhysics=${dyn ? "True" : "False"})`,
+      "         End Object",
+      "      End Actor"
+    );
+  });
+  lines.push("   End Level", "End Map");
+  return lines.join("\n") + "\n";
+}
+
+export function exportSceneToUsdAscii(elements, title = "PLE_OpenUSD_Scene") {
+  const lines = [
+    "#usda 1.0",
+    "(",
+    `    doc = "${title}"`,
+    "    metersPerUnit = 1.0",
+    '    upAxis = "Y"',
+    ")",
+    'def Xform "PLE_World" {',
+  ];
+  (elements || []).forEach((el, idx) => {
+    const [mn, mx] = [el.min_xyz || [0, 0, 0], el.max_xyz || [1, 1, 1]];
+    const sx = Math.max(0.05, Number(mx[0]) - Number(mn[0]));
+    const sy = Math.max(0.05, Number(mx[1]) - Number(mn[1]));
+    const sz = Math.max(0.05, Number(mx[2]) - Number(mn[2]));
+    const cx = 0.5 * (Number(mn[0]) + Number(mx[0]));
+    const cy = 0.5 * (Number(mn[1]) + Number(mx[1]));
+    const cz = 0.5 * (Number(mn[2]) + Number(mx[2]));
+    const nm = String(el.id || `Part_${idx}`).replace(/[^A-Za-z0-9_]/g, "_");
+    lines.push(
+      `    def Cube "${nm}" {`,
+      "        double size = 1.0",
+      `        double3 xformOp:translate = (${cx.toFixed(3)}, ${cy.toFixed(3)}, ${cz.toFixed(3)})`,
+      `        double3 xformOp:scale = (${sx.toFixed(3)}, ${sy.toFixed(3)}, ${sz.toFixed(3)})`,
+      '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]',
+      "    }"
+    );
+  });
+  lines.push("}");
+  return lines.join("\n") + "\n";
+}
+
+export async function parseCadFileClientAsync({ filename, text = "", arrayBuffer = null }) {
+  const ext = String(filename || "").split(".").pop()?.toLowerCase() || "";
+  if (ext === "blend" && arrayBuffer) return await parseBlendBufferAsync(arrayBuffer, filename);
+  return parseCadFileClient({ filename, text, arrayBuffer });
+}
+
 export function parseCadFileClient({ filename, text = "", arrayBuffer = null }) {
   const ext = String(filename || "").split(".").pop()?.toLowerCase() || "";
   if (ext === "stl" && arrayBuffer) return parseStlBuffer(arrayBuffer, filename);
+  if (ext === "glb" || ext === "gltf") return parseGlbOrGltf({ text, arrayBuffer, filename });
+  if (ext === "fbx") return parseFbxCad({ text, arrayBuffer, filename });
+  if (ext === "dae") return parseDaeCad(text, filename);
+  if (ext === "t3d") return parseUnrealT3dCad(text, filename);
+  if (ext === "udatasmith") return parseUnrealDatasmithCad(text, filename);
+  if (ext === "usd" || ext === "usda" || ext === "usdc") return parseUsdCad({ text, arrayBuffer, filename });
+  if ((ext === "uasset" || ext === "umap") && arrayBuffer) return parseUnrealAssetBuffer(arrayBuffer, filename);
   if (ext === "dxf") return parseDxfCad(text, filename);
   if (ext === "ifc" || ext === "step" || ext === "stp") return parseIfcOrStepCad(text, filename);
   if (ext === "obj") return parseObjCad(text, filename);

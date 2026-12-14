@@ -65,6 +65,7 @@ export function ThreeViewport({
   physicsResetTrigger,
   physicsActionSignal, // { type: "poke", id, impulse, nonce }
   cameraResetTrigger,
+  cameraFitTrigger = 0,
   envConfig,
   onSelectObject,
   onTransformObject,
@@ -527,7 +528,7 @@ export function ThreeViewport({
     st.needsRender = true;
   }, [dlssScale, amdCasSharpness, solverProfile, shadingMode]);
 
-  // Camera reset
+  // Camera reset & Auto-fit bounding volume
   useEffect(() => {
     if (!cameraResetTrigger) return;
     const st = stateRef.current;
@@ -537,6 +538,35 @@ export function ThreeViewport({
     st.orbit.update();
     st.needsRender = true;
   }, [cameraResetTrigger]);
+
+  useEffect(() => {
+    if (!cameraFitTrigger || !objects || !objects.length) return;
+    const st = stateRef.current;
+    if (!st.camera || !st.orbit) return;
+    let minX = 1e9, minY = 1e9, minZ = 1e9, maxX = -1e9, maxY = -1e9, maxZ = -1e9;
+    for (const el of objects) {
+      if (!el?.min_xyz || !el?.max_xyz) continue;
+      minX = Math.min(minX, Number(el.min_xyz[0]));
+      minY = Math.min(minY, Number(el.min_xyz[1]));
+      minZ = Math.min(minZ, Number(el.min_xyz[2]));
+      maxX = Math.max(maxX, Number(el.max_xyz[0]));
+      maxY = Math.max(maxY, Number(el.max_xyz[1]));
+      maxZ = Math.max(maxZ, Number(el.max_xyz[2]));
+    }
+    if (minX > 1e8) return;
+    const cx = 0.5 * (minX + maxX);
+    const cy = 0.5 * (minY + maxY);
+    const cz = 0.5 * (minZ + maxZ);
+    const radius = Math.max(3.5, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.55);
+    const dist = radius * 2.15;
+    st.camera.far = Math.max(300, dist * 8);
+    st.camera.updateProjectionMatrix();
+    st.orbit.maxDistance = Math.max(120, dist * 4.5);
+    st.camera.position.set(cx + dist * 0.78, cy + dist * 0.52, cz + dist * 0.78);
+    st.orbit.target.set(cx, cy, cz);
+    st.orbit.update();
+    st.needsRender = true;
+  }, [cameraFitTrigger]);
 
   // Blender Transform snapping
   useEffect(() => {

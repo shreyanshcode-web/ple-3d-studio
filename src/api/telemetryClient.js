@@ -8,7 +8,7 @@ import { MATERIAL_PRESETS, normalizeBlenderObject } from "../sim3d/BlenderKernel
 import { PHYSICS_ENVIRONMENTS, UnrealChaosWorld } from "../sim3d/UnrealChaosEngine.js";
 import {
   KAGGLE_RL_CHECKPOINT_META,
-  parseCadFileClient,
+  parseCadFileClientAsync,
   runGrpoOptimizationJS,
 } from "../sim3d/cadUnderstanding.js";
 import { runGeminiAutonomousAgent } from "../sim3d/geminiAgentEngine.js";
@@ -358,37 +358,50 @@ export class TelemetryClient {
     return sharedModelMemoryStore.modelStatistics();
   }
 
-  async _getJson(path) {
-    const resp = await fetch(`${this.baseUrl}${path}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const ct = resp.headers.get("content-type") || "";
-    if (!ct.includes("application/json")) throw new Error("Non-JSON response");
-    return resp.json();
+  async _getJson(path, timeoutMs = 1500) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(`${this.baseUrl}${path}`, ctrl ? { signal: ctrl.signal } : {});
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ct = resp.headers.get("content-type") || "";
+      if (!ct.includes("application/json")) throw new Error("Non-JSON response");
+      return await resp.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
-  async _postJson(path, body, extraHeaders = {}) {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...extraHeaders },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const ct = resp.headers.get("content-type") || "";
-    if (!ct.includes("application/json")) throw new Error("Non-JSON response");
-    const data = await resp.json();
-    const hdrStatus = resp.headers.get("x-ple-cache");
-    const meta = data?._cache || (hdrStatus
-      ? {
-          hit: hdrStatus === "HIT",
-          layer: resp.headers.get("x-ple-cache-layer") || "redis_l1",
-          backend: resp.headers.get("x-ple-cache-backend") || "memory-lru",
-          model_api: resp.headers.get("x-ple-model") || body?.model || body?.model_api || "global",
-        }
-      : null);
-    if (meta || data?.redis_api_cache) {
-      this._recordCacheEvent(meta, data?.redis_api_cache || null);
+  async _postJson(path, body, extraHeaders = {}, timeoutMs = 4500) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(`${this.baseUrl}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...extraHeaders },
+        body: JSON.stringify(body),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ct = resp.headers.get("content-type") || "";
+      if (!ct.includes("application/json")) throw new Error("Non-JSON response");
+      const data = await resp.json();
+      const hdrStatus = resp.headers.get("x-ple-cache");
+      const meta = data?._cache || (hdrStatus
+        ? {
+            hit: hdrStatus === "HIT",
+            layer: resp.headers.get("x-ple-cache-layer") || "redis_l1",
+            backend: resp.headers.get("x-ple-cache-backend") || "memory-lru",
+            model_api: resp.headers.get("x-ple-model") || body?.model || body?.model_api || "global",
+          }
+        : null);
+      if (meta || data?.redis_api_cache) {
+        this._recordCacheEvent(meta, data?.redis_api_cache || null);
+      }
+      return data && typeof data === "object" && meta && !data._cache ? { ...data, _cache: meta } : data;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return data && typeof data === "object" && meta && !data._cache ? { ...data, _cache: meta } : data;
   }
 
   async fetchSnapshot() {
@@ -808,7 +821,7 @@ export class TelemetryClient {
       } catch {}
     }
 
-    const parsed = parseCadFileClient({ filename, text, arrayBuffer });
+    const parsed = await parseCadFileClientAsync({ filename, text, arrayBuffer });
     const rlRec = runGrpoOptimizationJS(parsed.bim_elements || [], { environment, prompt: filename });
     sharedModelMemoryStore.ingestRun({
       modelApi,

@@ -16,6 +16,14 @@ function parseRoute() {
       preset: params.get("preset") || "",
     };
   }
+  const sp = new URLSearchParams(window.location.search || "");
+  if (sp.get("page") === "studio") {
+    return {
+      page: "studio",
+      discipline: sp.get("discipline") || "mechanical",
+      preset: sp.get("preset") || "",
+    };
+  }
   return { page: "landing", discipline: "mechanical", preset: "" };
 }
 
