@@ -300,9 +300,25 @@ function buildOfflineAgentObjects(prompt, discipline, mode, existingObjects) {
   };
 }
 
+export function resolveDefaultApiBase() {
+  const envUrl =
+    (typeof import.meta !== "undefined" &&
+      import.meta.env &&
+      (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL)) ||
+    "";
+  if (envUrl) return String(envUrl).replace(/\/+$/, "");
+  if (typeof window !== "undefined") {
+    if (window.__PLE_API_URL__) return String(window.__PLE_API_URL__).replace(/\/+$/, "");
+    if (!/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)) {
+      return "https://ple-graph-harness-api.onrender.com";
+    }
+  }
+  return "";
+}
+
 export class TelemetryClient {
   constructor(baseUrl = "") {
-    this.baseUrl = baseUrl;
+    this.baseUrl = String(baseUrl || resolveDefaultApiBase() || "").replace(/\/+$/, "");
     this.liveConnected = false;
     this.clientLru = new Map();
     this.apiCacheStats = {
